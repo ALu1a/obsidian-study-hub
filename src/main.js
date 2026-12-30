@@ -31,6 +31,8 @@ class StudyHubShell {
     this.scrollByTab = {};
     this._switchingTab = false;
     this._scrollTabIntoViewPending = false;
+    this._destroyed = false;
+    this._startQuizSeq = 0;
     this.uiState = {
       quiz: { active: false },
       shellWidth: 0,
@@ -106,6 +108,8 @@ class StudyHubShell {
   }
 
   destroy() {
+    this._destroyed = true;
+    this._startQuizSeq++;
     if (this._unsub) {
       this._unsub();
       this._unsub = null;
@@ -146,6 +150,7 @@ class StudyHubShell {
   }
 
   switchTab(tabId, subState = null) {
+    this._startQuizSeq++;
     const validTab = TABS.some(t => t.id === tabId) ? tabId : "command-center";
     this._saveCurrentScroll();
     if (this.activeTab === "review" && validTab !== "review" && this.uiState.quiz?.active) {
@@ -204,7 +209,22 @@ class StudyHubShell {
       new Notice(`未找到「${courseName}」的刷题总汇文件`);
       return;
     }
-    const questions = await this.store.getQuestionsForCourse(course.course, course.questionBankPath);
+    const reqId = ++this._startQuizSeq;
+    const originTab = this.activeTab;
+    let questions;
+    try {
+      questions = await this.store.getQuestionsForCourse(course.course, course.questionBankPath);
+    } catch (err) {
+      if (this._destroyed || reqId !== this._startQuizSeq || this.activeTab !== originTab) {
+        return;
+      }
+      console.warn("[study-hub] startQuiz failed:", err);
+      new Notice(`读取「${course.displayName || course.course}」题库失败`, 5000);
+      return;
+    }
+    if (this._destroyed || reqId !== this._startQuizSeq || this.activeTab !== originTab) {
+      return;
+    }
     if (!questions.length) {
       new Notice(`未能从「${courseName}」题库解析出题目`);
       return;
@@ -400,6 +420,7 @@ class StudyHubCodeBlockChild extends MarkdownRenderChild {
 
 export default class StudyHubPlugin extends Plugin {
   async onload() {
+    this._unloaded = false;
     document.body.classList.add("sh-plugin-active");
     this.store = new StudyHubStore(this.app, {
       loadData: () => this.loadData(),
@@ -552,12 +573,14 @@ export default class StudyHubPlugin extends Plugin {
     }, 60000);
 
     this.app.workspace.onLayoutReady(() => {
+      if (this._unloaded) return;
       this._syncClozeLeafClasses();
       this.store.refresh();
     });
   }
 
   onunload() {
+    this._unloaded = true;
     if (this._mockTicker) {
       clearInterval(this._mockTicker);
       this._mockTicker = null;
@@ -637,7 +660,13 @@ export default class StudyHubPlugin extends Plugin {
       leaf = this.app.workspace.getLeaf("tab");
       await leaf.setViewState({ type: VIEW_TYPE_HUB, active: true });
     }
-    this.app.workspace.revealLeaf(leaf);
+    if (this._unloaded) return;
+    await this.app.workspace.revealLeaf(leaf);
+    if (this._unloaded) return;
+    if (typeof leaf.loadIfDeferred === "function") {
+      await leaf.loadIfDeferred();
+    }
+    if (this._unloaded) return;
     if (leaf.view && typeof leaf.view.setTab === "function") {
       leaf.view.setTab(tabId);
     }
