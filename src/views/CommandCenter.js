@@ -18,6 +18,8 @@ import {
   round1,
   getOppDefaultWeeklyHoursUpper,
   getOppEffectiveWeeklyHours,
+  formatOppWeeklyHours,
+  runOpportunityAction,
   getBudgetWarningText,
   getCourseDeckCount,
   isNarrow,
@@ -259,9 +261,18 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
   } else {
     for (const opp of activeOpps) {
       const row = el("div", "sh-item-row");
-      const hasCustom = opp.user && typeof opp.user.custom_weekly_hours === "number" && opp.user.custom_weekly_hours >= 0;
+      const hasCustom = opp.user
+        && typeof opp.user.custom_weekly_hours === "number"
+        && Number.isFinite(opp.user.custom_weekly_hours)
+        && opp.user.custom_weekly_hours >= 0;
       const defaultWh = getOppDefaultWeeklyHoursUpper(opp);
       const effWh = getOppEffectiveWeeklyHours(opp);
+      const isRange = !hasCustom
+        && Array.isArray(opp.weekly_hours)
+        && opp.weekly_hours.length >= 2
+        && typeof opp.weekly_hours[0] === "number" && Number.isFinite(opp.weekly_hours[0]) && opp.weekly_hours[0] >= 0
+        && typeof opp.weekly_hours[1] === "number" && Number.isFinite(opp.weekly_hours[1]) && opp.weekly_hours[1] >= 0
+        && opp.weekly_hours[0] !== opp.weekly_hours[1];
 
       const mainEl = el("div", "sh-item-main");
       mainEl.appendChild(el("div", "sh-item-title", escapeHtml(opp.name)));
@@ -269,7 +280,7 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
         el(
           "div",
           "sh-item-meta",
-          `${escapeHtml(opp.direction)} · ${effWh}h/周${hasCustom ? "（自定）" : "（区间上限）"} · 截止 ${escapeHtml(opp.next_deadline || "滚动")}`
+          `${escapeHtml(opp.direction)} · ${effWh}h/周${hasCustom ? "（自定）" : (isRange ? "（区间上限）" : "")} · 截止 ${escapeHtml(opp.next_deadline || "滚动")}`
         )
       );
 
@@ -301,8 +312,15 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
         }
         const raw = whIn.value.trim();
         if (raw === "") {
-          errEl.style.display = "none";
-          await store.actOnOpportunity(opp.id, "update-meta", { custom_weekly_hours: null });
+          await runOpportunityAction(store, opp.id, "update-meta", { custom_weekly_hours: null }, {
+            onSuccess: () => {
+              errEl.style.display = "none";
+            },
+            onFailure: ({ failMessage }) => {
+              errEl.textContent = failMessage;
+              errEl.style.display = "";
+            },
+          });
           return;
         }
         const num = Number(raw);
@@ -312,8 +330,15 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
           store._notify("自定周工时须在 0 至 20 小时之间");
           return;
         }
-        errEl.style.display = "none";
-        await store.actOnOpportunity(opp.id, "update-meta", { custom_weekly_hours: round1(num) });
+        await runOpportunityAction(store, opp.id, "update-meta", { custom_weekly_hours: round1(num) }, {
+          onSuccess: () => {
+            errEl.style.display = "none";
+          },
+          onFailure: ({ failMessage }) => {
+            errEl.textContent = failMessage;
+            errEl.style.display = "";
+          },
+        });
       };
 
       whIn.addEventListener("keydown", (e) => {
@@ -331,9 +356,16 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
       if (hasCustom) {
         const resetWhBtn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", "恢复默认");
         resetWhBtn.type = "button";
-        resetWhBtn.addEventListener("click", () => {
-          errEl.style.display = "none";
-          store.actOnOpportunity(opp.id, "update-meta", { custom_weekly_hours: null });
+        resetWhBtn.addEventListener("click", async () => {
+          await runOpportunityAction(store, opp.id, "update-meta", { custom_weekly_hours: null }, {
+            onSuccess: () => {
+              errEl.style.display = "none";
+            },
+            onFailure: ({ failMessage }) => {
+              errEl.textContent = failMessage;
+              errEl.style.display = "";
+            },
+          });
         });
         hoursRow.appendChild(resetWhBtn);
       }
@@ -345,7 +377,9 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
       const act = el("div", "sh-item-actions");
       const doneBtn = el("button", "sh-btn sh-btn-pine sh-btn-sm", `${ICONS.check(13)}<span>完成</span>`);
       doneBtn.type = "button";
-      doneBtn.addEventListener("click", () => store.actOnOpportunity(opp.id, "complete"));
+      doneBtn.addEventListener("click", async () => {
+        await runOpportunityAction(store, opp.id, "complete");
+      });
       act.appendChild(doneBtn);
       if (isSafeExternalUrl(opp.entry_url)) {
         const openA = el("a", "sh-btn sh-btn-ghost sh-btn-sm", `${ICONS.external(12)}<span>官网</span>`);
@@ -457,7 +491,7 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
 
 function renderTriageItem(opp, today, store, uiState, callbacks, budgetCtx = {}) {
   const box = el("article", "sh-triage-item");
-  const wh = Array.isArray(opp.weekly_hours) ? `${opp.weekly_hours[0]}—${opp.weekly_hours[1]}h/周` : "工时待核";
+  const wh = formatOppWeeklyHours(opp, { fallback: "工时待核" });
   const cost = typeof opp.max_cny === "number" ? `≤${opp.max_cny}元` : "费用待核";
   const fitLabel = opp.fit_level === "direct" ? "直接推进" : "附条件";
   const fitTone = opp.fit_level === "direct" ? "pine" : "ochre";
@@ -485,22 +519,33 @@ function renderTriageItem(opp, today, store, uiState, callbacks, budgetCtx = {})
   const btns = el("div", "sh-btn-row");
   const adoptBtn = el("button", `sh-btn ${budgetWarn ? "sh-btn-ochre" : "sh-btn-primary"} sh-btn-sm`, `${ICONS.check(13)}<span>${budgetWarn ? "采纳（超预算）" : "采纳"}</span>`);
   adoptBtn.type = "button";
-  adoptBtn.addEventListener("click", () => {
+  adoptBtn.addEventListener("click", async () => {
     if (budgetWarn) {
       uiState.confirmAdoptId = uiState.confirmAdoptId === opp.id ? null : opp.id;
       callbacks.rerender();
       return;
     }
-    uiState.confirmAdoptId = null;
-    store.actOnOpportunity(opp.id, "adopt");
+    await runOpportunityAction(store, opp.id, "adopt", {}, {
+      onSuccess: () => {
+        const hadConfirm = uiState.confirmAdoptId != null;
+        uiState.confirmAdoptId = null;
+        if (hadConfirm) callbacks.rerender();
+      },
+    });
   });
   btns.appendChild(adoptBtn);
 
   const saveBtn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", `${ICONS.bookmark(13)}<span>收藏</span>`);
   saveBtn.type = "button";
-  saveBtn.addEventListener("click", () => {
-    if (uiState.confirmAdoptId === opp.id) uiState.confirmAdoptId = null;
-    store.actOnOpportunity(opp.id, "save");
+  saveBtn.addEventListener("click", async () => {
+    await runOpportunityAction(store, opp.id, "save", {}, {
+      onSuccess: () => {
+        if (uiState.confirmAdoptId === opp.id) {
+          uiState.confirmAdoptId = null;
+          callbacks.rerender();
+        }
+      },
+    });
   });
   btns.appendChild(saveBtn);
 
@@ -528,9 +573,14 @@ function renderTriageItem(opp, today, store, uiState, callbacks, budgetCtx = {})
     const cBtns = el("div", "sh-btn-row");
     const yesBtn = el("button", "sh-btn sh-btn-ochre sh-btn-sm", "仍要采纳");
     yesBtn.type = "button";
-    yesBtn.addEventListener("click", () => {
-      uiState.confirmAdoptId = null;
-      store.actOnOpportunity(opp.id, "adopt");
+    yesBtn.addEventListener("click", async () => {
+      await runOpportunityAction(store, opp.id, "adopt", {}, {
+        onSuccess: () => {
+          const hadConfirm = uiState.confirmAdoptId != null;
+          uiState.confirmAdoptId = null;
+          if (hadConfirm) callbacks.rerender();
+        },
+      });
     });
     const noBtn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", "取消");
     noBtn.type = "button";
@@ -550,9 +600,14 @@ function renderTriageItem(opp, today, store, uiState, callbacks, budgetCtx = {})
     for (const r of DISMISS_REASONS) {
       const chip = el("button", "sh-chip-btn", escapeHtml(r));
       chip.type = "button";
-      chip.addEventListener("click", () => {
-        uiState.dismissingId = null;
-        store.actOnOpportunity(opp.id, "dismiss", { reason: r });
+      chip.addEventListener("click", async () => {
+        await runOpportunityAction(store, opp.id, "dismiss", { reason: r }, {
+          onSuccess: () => {
+            const hadDismiss = uiState.dismissingId != null;
+            uiState.dismissingId = null;
+            if (hadDismiss) callbacks.rerender();
+          },
+        });
       });
       reasonWrap.appendChild(chip);
     }
