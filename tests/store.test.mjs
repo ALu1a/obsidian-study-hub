@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-// store._notify falls back to globalThis.Notice when the app exposes no notice() channel
 const notices = [];
 class MockNotice {
   constructor(message, timeout) {
@@ -25,7 +24,7 @@ function createMockObsidianApp(initialFiles = {}, initialFrontmatter = {}) {
   }
 
   const hooks = {
-    onRead: null, // async (path, raw) => raw
+    onRead: null,
   };
 
   const makeFile = (p) => {
