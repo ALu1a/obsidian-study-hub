@@ -1,6 +1,3 @@
-// 视图层共享工具：DOM 构造、转义、窄屏判定、周工时预算与牌组筛选
-// 只放无状态纯函数与常量；顶层不访问 window/document，便于在 Node 中直接导入做单测
-
 export const OPP_STATUS_TABS = [
   ["inbox", "待分诊"],
   ["active", "进行中"],
@@ -56,7 +53,6 @@ export function getOppEffectiveWeeklyHours(opp) {
   return getOppDefaultWeeklyHoursUpper(opp);
 }
 
-// overCapText 只在 !isAdopt 且已超上限时用于生成提示句，两个视图的提示文案不同，由调用方传入
 export function getBudgetWarningText({ usedHours, capHours, oppHours = 0, isAdopt = false, overCapText }) {
   const used = round1(usedHours);
   const cap = round1(capHours);

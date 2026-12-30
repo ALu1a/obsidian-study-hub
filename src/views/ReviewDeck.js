@@ -493,7 +493,6 @@ function renderQuizRunner(root, store, uiState, callbacks, obsidianApi) {
   }
   root.appendChild(qCard);
 
-  // 底部操作栏（ratingPending 防重入锁 + silent 写入 + 先算 nextDeck 再定 index 并单次重绘）
   const dock = el("div", "sh-quiz-dock");
   const prevBtn = el("button", "sh-btn sh-btn-ghost sh-btn-lg", "上一题");
   prevBtn.type = "button";
