@@ -1,0 +1,308 @@
+:root {
+  --paper-font-serif: "Noto Serif SC", "Noto Serif CJK SC", "Source Han Serif SC", "Georgia", serif;
+  --paper-font-sans: "Segoe UI Variable Text", "Noto Sans SC", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  --paper-font-mono: "Cascadia Code", "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+
+  --paper-r-xs: 4px;
+  --paper-r-sm: 6px;
+  --paper-r-md: 8px;
+  --paper-r-lg: 12px;
+
+  /* Compatibility aliases consumed by study-hub/styles.css */
+  --ep-font-serif: var(--paper-font-serif);
+  --ep-font-sans: var(--paper-font-sans);
+  --ep-font-mono: var(--paper-font-mono);
+  --ep-r-xs: var(--paper-r-xs);
+  --ep-r-sm: var(--paper-r-sm);
+  --ep-r-md: var(--paper-r-md);
+  --ep-r-lg: var(--paper-r-lg);
+}
+
+body.theme-light,
+.theme-light {
+  color-scheme: light;
+
+  --paper-canvas: #F5F4ED;
+  --paper-surface: #FAF9F5;
+  --paper-card: #EEEBE2;
+  --paper-card-hover: #E5E1D5;
+  --paper-ink: #161614;
+  --paper-ink-2: #3A3936;
+  --paper-ink-muted: #5C5B56;
+  --paper-ink-faint: #76746D;
+
+  --paper-accent: #1E5C5A;
+  --paper-accent-ink: #184C4A;
+  --paper-accent-hover: #164644;
+  --paper-accent-soft: rgba(30, 92, 90, 0.09);
+  --paper-accent-border: rgba(30, 92, 90, 0.28);
+  --paper-on-accent: #FFFFFF;
+  --paper-notice-cta: #83C8C4;
+  --paper-svg-sheet: #FAF9F5;
+  --paper-focus: #1F6FC7;
+
+  --paper-border: #D1CFC5;
+  --paper-border-soft: #E3E1D7;
+  --paper-border-hover: #BAB7AA;
+
+  --paper-mark-bg: rgba(214, 166, 74, 0.22);
+  --paper-mark-line: rgba(176, 125, 38, 0.48);
+
+  --paper-cinnabar: #A8382B;
+  --paper-cinnabar-bg: rgba(168, 56, 43, 0.085);
+  --paper-cinnabar-bg-hover: rgba(168, 56, 43, 0.14);
+  --paper-cinnabar-border: rgba(168, 56, 43, 0.28);
+
+  --paper-indigo: #31518A;
+  --paper-indigo-bg: rgba(49, 81, 138, 0.085);
+  --paper-indigo-bg-hover: rgba(49, 81, 138, 0.14);
+  --paper-indigo-border: rgba(49, 81, 138, 0.28);
+
+  --paper-ochre: #945410;
+  --paper-ochre-bg: rgba(148, 84, 16, 0.095);
+  --paper-ochre-bg-hover: rgba(148, 84, 16, 0.155);
+  --paper-ochre-border: rgba(148, 84, 16, 0.28);
+
+  --paper-pine: #33693B;
+  --paper-pine-bg: rgba(51, 105, 59, 0.085);
+  --paper-pine-bg-hover: rgba(51, 105, 59, 0.14);
+  --paper-pine-border: rgba(51, 105, 59, 0.26);
+
+  --paper-shadow-subtle: 0 1px 2px rgba(22, 22, 20, 0.04);
+  --paper-shadow-float: 0 1px 2px rgba(22, 22, 20, 0.05), 0 12px 28px -12px rgba(22, 22, 20, 0.14);
+
+  --bg1: var(--paper-canvas);
+  --bg2: var(--paper-card);
+  --bg3: var(--paper-card-hover);
+  --ui1: var(--paper-border);
+  --ui2: #BEBCAE;
+  --ui3: #A5A398;
+  --tx1: var(--paper-ink);
+  --tx2: var(--paper-ink-muted);
+  --tx3: var(--paper-ink-faint);
+  --ax1: var(--paper-accent);
+  --ax2: var(--paper-accent-hover);
+  --ax3: var(--paper-accent);
+  --hl1: rgba(30, 92, 90, 0.16);
+  --hl2: var(--paper-mark-bg);
+
+  --background-primary: var(--paper-canvas);
+  --background-primary-alt: var(--paper-surface);
+  --background-secondary: var(--paper-card);
+  --background-secondary-alt: #E7E3D7;
+  --background-modifier-border: var(--paper-border);
+  --background-modifier-border-hover: var(--paper-border-hover);
+  --background-modifier-border-focus: var(--paper-focus);
+  --background-modifier-hover: rgba(22, 22, 20, 0.045);
+  --background-modifier-active-hover: var(--paper-accent-soft);
+  --background-modifier-form-field: var(--paper-surface);
+  --background-modifier-message: var(--paper-ink);
+  --background-table-rows: rgba(238, 235, 226, 0.52);
+
+  --text-normal: var(--paper-ink);
+  --text-muted: var(--paper-ink-muted);
+  --text-faint: var(--paper-ink-faint);
+  --text-accent: var(--paper-accent-ink);
+  --text-accent-hover: var(--paper-accent-hover);
+  --text-on-accent: var(--paper-on-accent);
+  --text-selection: rgba(30, 92, 90, 0.18);
+  --interactive-accent: var(--paper-accent);
+  --interactive-accent-hover: var(--paper-accent-hover);
+  --interactive-normal: var(--paper-surface);
+  --interactive-hover: var(--paper-card);
+
+  --tab-background-active: var(--paper-canvas);
+  --titlebar-background: var(--paper-card);
+  --titlebar-background-focused: var(--paper-card);
+  --ribbon-background: var(--paper-card);
+  --nav-item-background-hover: rgba(22, 22, 20, 0.045);
+  --nav-item-background-active: var(--paper-surface);
+  --nav-item-color: var(--paper-ink-2);
+  --nav-item-color-hover: var(--paper-ink);
+  --nav-item-color-active: var(--paper-ink);
+}
+
+body.theme-dark,
+.theme-dark {
+  color-scheme: dark;
+
+  --paper-canvas: #181715;
+  --paper-surface: #21201D;
+  --paper-card: #292723;
+  --paper-card-hover: #33302B;
+  --paper-ink: #ECE9E0;
+  --paper-ink-2: #CFCBC0;
+  --paper-ink-muted: #A29E92;
+  --paper-ink-faint: #7C786E;
+
+  --paper-accent: #6AB5B1;
+  --paper-accent-ink: #83C8C4;
+  --paper-accent-hover: #7EC3BF;
+  --paper-accent-soft: rgba(106, 181, 177, 0.14);
+  --paper-accent-border: rgba(106, 181, 177, 0.34);
+  --paper-on-accent: #131B1A;
+  --paper-notice-cta: #83C8C4;
+  --paper-svg-sheet: #FAF9F5;
+  --paper-focus: #5AA9F4;
+
+  --paper-border: #393630;
+  --paper-border-soft: #2D2B26;
+  --paper-border-hover: #4F4B43;
+
+  --paper-mark-bg: rgba(219, 180, 108, 0.20);
+  --paper-mark-line: rgba(219, 180, 108, 0.48);
+
+  --paper-cinnabar: #F08A7E;
+  --paper-cinnabar-bg: rgba(240, 138, 126, 0.13);
+  --paper-cinnabar-bg-hover: rgba(240, 138, 126, 0.20);
+  --paper-cinnabar-border: rgba(240, 138, 126, 0.32);
+
+  --paper-indigo: #88B0E6;
+  --paper-indigo-bg: rgba(136, 176, 230, 0.13);
+  --paper-indigo-bg-hover: rgba(136, 176, 230, 0.20);
+  --paper-indigo-border: rgba(136, 176, 230, 0.30);
+
+  --paper-ochre: #E3B066;
+  --paper-ochre-bg: rgba(227, 176, 102, 0.13);
+  --paper-ochre-bg-hover: rgba(227, 176, 102, 0.20);
+  --paper-ochre-border: rgba(227, 176, 102, 0.30);
+
+  --paper-pine: #86C48D;
+  --paper-pine-bg: rgba(134, 196, 141, 0.13);
+  --paper-pine-bg-hover: rgba(134, 196, 141, 0.20);
+  --paper-pine-border: rgba(134, 196, 141, 0.30);
+
+  --paper-shadow-subtle: 0 1px 2px rgba(0, 0, 0, 0.26);
+  --paper-shadow-float: 0 2px 4px rgba(0, 0, 0, 0.30), 0 16px 32px -12px rgba(0, 0, 0, 0.55);
+
+  --bg1: var(--paper-canvas);
+  --bg2: var(--paper-surface);
+  --bg3: var(--paper-card);
+  --ui1: var(--paper-border);
+  --ui2: #4A463E;
+  --ui3: #5E5950;
+  --tx1: var(--paper-ink);
+  --tx2: var(--paper-ink-muted);
+  --tx3: var(--paper-ink-faint);
+  --ax1: var(--paper-accent);
+  --ax2: var(--paper-accent-hover);
+  --ax3: var(--paper-accent);
+  --hl1: rgba(106, 181, 177, 0.22);
+  --hl2: var(--paper-mark-bg);
+
+  --background-primary: var(--paper-canvas);
+  --background-primary-alt: var(--paper-surface);
+  --background-secondary: var(--paper-surface);
+  --background-secondary-alt: var(--paper-card);
+  --background-modifier-border: var(--paper-border);
+  --background-modifier-border-hover: var(--paper-border-hover);
+  --background-modifier-border-focus: var(--paper-focus);
+  --background-modifier-hover: rgba(236, 233, 224, 0.055);
+  --background-modifier-active-hover: var(--paper-accent-soft);
+  --background-modifier-form-field: var(--paper-surface);
+  --background-modifier-message: var(--paper-card);
+  --background-table-rows: rgba(41, 39, 35, 0.55);
+
+  --text-normal: var(--paper-ink);
+  --text-muted: var(--paper-ink-muted);
+  --text-faint: var(--paper-ink-faint);
+  --text-accent: var(--paper-accent-ink);
+  --text-accent-hover: var(--paper-accent-hover);
+  --text-on-accent: var(--paper-on-accent);
+  --text-selection: rgba(106, 181, 177, 0.24);
+  --interactive-accent: var(--paper-accent);
+  --interactive-accent-hover: var(--paper-accent-hover);
+  --interactive-normal: var(--paper-card);
+  --interactive-hover: var(--paper-card-hover);
+
+  --tab-background-active: var(--paper-canvas);
+  --titlebar-background: var(--paper-surface);
+  --titlebar-background-focused: var(--paper-surface);
+  --ribbon-background: var(--paper-surface);
+  --nav-item-background-hover: rgba(236, 233, 224, 0.05);
+  --nav-item-background-active: var(--paper-card);
+  --nav-item-color: var(--paper-ink-2);
+  --nav-item-color-hover: var(--paper-ink);
+  --nav-item-color-active: var(--paper-ink);
+}
+
+/* Single-point alias layer so study-hub/styles.css inherits the active theme */
+.theme-light,
+.theme-dark {
+  --ep-canvas: var(--paper-canvas);
+  --ep-surface: var(--paper-surface);
+  --ep-card: var(--paper-card);
+  --ep-card-hover: var(--paper-card-hover);
+  --ep-ink: var(--paper-ink);
+  --ep-ink-2: var(--paper-ink-2);
+  --ep-ink-muted: var(--paper-ink-muted);
+  --ep-ink-faint: var(--paper-ink-faint);
+  --ep-accent: var(--paper-accent);
+  --ep-accent-ink: var(--paper-accent-ink);
+  --ep-accent-hover: var(--paper-accent-hover);
+  --ep-accent-soft: var(--paper-accent-soft);
+  --ep-accent-border: var(--paper-accent-border);
+  --ep-on-accent: var(--paper-on-accent);
+  --ep-focus: var(--paper-focus);
+  --ep-border: var(--paper-border);
+  --ep-border-soft: var(--paper-border-soft);
+  --ep-mark-bg: var(--paper-mark-bg);
+  --ep-mark-line: var(--paper-mark-line);
+  --ep-cinnabar: var(--paper-cinnabar);
+  --ep-cinnabar-bg: var(--paper-cinnabar-bg);
+  --ep-cinnabar-bg-hover: var(--paper-cinnabar-bg-hover);
+  --ep-cinnabar-border: var(--paper-cinnabar-border);
+  --ep-indigo: var(--paper-indigo);
+  --ep-indigo-bg: var(--paper-indigo-bg);
+  --ep-indigo-bg-hover: var(--paper-indigo-bg-hover);
+  --ep-indigo-border: var(--paper-indigo-border);
+  --ep-ochre: var(--paper-ochre);
+  --ep-ochre-bg: var(--paper-ochre-bg);
+  --ep-ochre-bg-hover: var(--paper-ochre-bg-hover);
+  --ep-ochre-border: var(--paper-ochre-border);
+  --ep-pine: var(--paper-pine);
+  --ep-pine-bg: var(--paper-pine-bg);
+  --ep-pine-bg-hover: var(--paper-pine-bg-hover);
+  --ep-pine-border: var(--paper-pine-border);
+  --ep-shadow-subtle: var(--paper-shadow-subtle);
+  --ep-shadow-float: var(--paper-shadow-float);
+}
+
+body.theme-light,
+body.theme-dark {
+  --font-interface-override: var(--paper-font-sans);
+  --font-text-override: var(--paper-font-sans);
+  --font-monospace-override: var(--paper-font-mono);
+  --font-interface: var(--paper-font-sans);
+  --font-text: var(--paper-font-sans);
+  --font-monospace: var(--paper-font-mono);
+
+  --inline-title-font: var(--paper-font-serif);
+  --h1-font: var(--paper-font-serif);
+  --h2-font: var(--paper-font-serif);
+  --h3-font: var(--paper-font-serif);
+  --h4-font: var(--paper-font-sans);
+
+  --inline-title-size: 2.05em;
+  --h1-size: 1.75em;
+  --h2-size: 1.38em;
+  --h3-size: 1.16em;
+  --h4-size: 1.02em;
+
+  --inline-title-weight: 500;
+  --h1-weight: 500;
+  --h2-weight: 500;
+  --h3-weight: 500;
+  --h4-weight: 600;
+
+  --inline-title-line-height: 1.18;
+  --h1-line-height: 1.2;
+  --h2-line-height: 1.25;
+  --h3-line-height: 1.32;
+
+  --line-width: 720px;
+  --file-line-width: 720px;
+  --max-width: 90%;
+  --line-height-normal: 1.72;
+  --font-text-size: 16px;
+}

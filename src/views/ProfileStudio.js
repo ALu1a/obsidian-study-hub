@@ -1,0 +1,354 @@
+// 视图 5：画像控制室（Profile Studio）
+// 实时调节筛选边界（周工时/费用/屏蔽词/加权词/技能里程碑/下期指令）+ 数据驱动画像演进提案 + 实时 6 态/去除原因聚合统计
+
+import { Notice } from "obsidian";
+import { ICONS } from "../icons.js";
+
+const PRESET_MILESTONES = [
+  "Python 基础语法入门",
+  "C 语言基础入门",
+  "数据结构与算法基础",
+  "专业核心课基础起步",
+  "数据分析与可视化基础",
+  "仿真 / 建模工具入门",
+  "嵌入式 / 工程实践入门",
+  "独立完成一次交叉竞赛交付",
+];
+
+const STATUS_LABELS = [
+  ["inbox", "待分诊"],
+  ["active", "进行中"],
+  ["saved", "收藏"],
+  ["completed", "已完成"],
+  ["dismissed", "已屏蔽"],
+  ["expired", "已过期"],
+];
+
+function el(tag, cls = "", html = "") {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (html) node.innerHTML = html;
+  return node;
+}
+
+function escapeHtml(s) {
+  return String(s || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function isNarrow(uiState) {
+  const w = uiState?.shellWidth || window.innerWidth;
+  return document.body.classList.contains("is-phone") || w <= 768;
+}
+
+export function renderProfileStudio(container, store, uiState, _callbacks) {
+  const { state } = store;
+  const prefs = state.preferences || {};
+  const snap = state.profileSnapshot;
+  const ins = state.insights;
+  const opps = state.opportunities || [];
+  const mobile = isNarrow(uiState);
+
+  const root = el("div", "sh-view sh-profile");
+
+  const head = el("header", "sh-masthead");
+  const left = el("div", "sh-masthead-left");
+  left.appendChild(el("div", "sh-eyebrow", "画像双向闭环 · 修改即时写入 preferences.json，下次日报生效"));
+  left.appendChild(el("h2", "sh-title", "个人画像与筛选策略控制室"));
+  head.appendChild(left);
+  root.appendChild(head);
+
+  // 1. 当前主画像摘要卡片（只读镜像）
+  const sum = snap?.summary || {
+    identity: "未配置（请在 日报/data/profile-snapshot.json 中维护）",
+    target: prefs.kaoyan_focus || "未配置核心目标方向",
+    base_level: "未配置当前能力基线",
+    english_rule: "未配置语言与沟通边界",
+    excluded_scope: "未配置硬排除范围",
+  };
+  const snapCard = el("section", "sh-card");
+  snapCard.innerHTML = `
+    <div class="sh-card-head">
+      <div class="sh-card-title">${ICONS.sliders(15)}<span>当前战略画像基线</span></div>
+      <span class="sh-muted-tag">主画像更新：${escapeHtml(snap?.profile_updated || "未同步")}</span>
+    </div>
+    <div class="sh-kv-grid">
+      <div><strong>身份</strong>：${escapeHtml(sum.identity)}</div>
+      <div><strong>核心目标</strong>：${escapeHtml(sum.target)}</div>
+      <div><strong>能力起点</strong>：${escapeHtml(sum.base_level)}</div>
+      <div><strong>语言红线</strong>：${escapeHtml(sum.english_rule)}</div>
+      <div class="sh-kv-wide"><strong>硬排除范围</strong>：${escapeHtml(sum.excluded_scope)}</div>
+    </div>
+  `;
+  root.appendChild(snapCard);
+
+  // 2. 数据驱动的画像演进提案（来自 insights.json）
+  const approvedIds = new Set((prefs.approved_profile_patches || []).map(p => p.id));
+  const dismissedIds = new Set(prefs.dismissed_proposals || []);
+  const pendingProps = (ins?.proposals || []).filter(p => !approvedIds.has(p.id) && !dismissedIds.has(p.id));
+  const unappliedPatches = (prefs.approved_profile_patches || []).filter(p => !p.applied_at);
+
+  const propCard = el("section", "sh-card");
+  const propHead = el("div", "sh-card-head");
+  propHead.appendChild(el("div", "sh-card-title", "画像演进提案（基于你的采纳与去除反馈自动生成）"));
+  const propRight = el("div", "sh-badge-row");
+  if (ins?.updated_at) {
+    propRight.appendChild(el("span", "sh-muted-tag", `洞察更新：${escapeHtml(ins.updated_at)}`));
+  }
+  propRight.appendChild(el("span", `sh-pill sh-pill-${pendingProps.length ? "accent" : "pine"}`, `${pendingProps.length} 条待决`));
+  propHead.appendChild(propRight);
+  propCard.appendChild(propHead);
+
+  if (!pendingProps.length) {
+    propCard.appendChild(el("div", "sh-empty", "当前暂无待决提案。在总指挥台或机会库多做几次采纳/去除反馈后，系统会自动提炼规律并呈报于此。"));
+  } else {
+    for (const p of pendingProps) {
+      const item = el("div", "sh-proposal");
+      item.innerHTML = `
+        <div class="sh-item-title">${escapeHtml(p.title)}</div>
+        <div class="sh-opp-desc">${escapeHtml(p.content)}</div>
+        <div class="sh-item-meta">依据：${escapeHtml(p.rationale || "")}</div>
+      `;
+      const btns = el("div", "sh-btn-row");
+      const okBtn = el("button", "sh-btn sh-btn-primary sh-btn-sm", `${ICONS.check(13)}<span>批准（下次日报写入主画像）</span>`);
+      okBtn.type = "button";
+      okBtn.addEventListener("click", async () => {
+        await store.approveProposal(p);
+        new Notice("已批准提案，将于下次日报运行写入主画像");
+      });
+      const noBtn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", "忽略此提案");
+      noBtn.type = "button";
+      noBtn.addEventListener("click", () => store.dismissProposal(p.id));
+      btns.appendChild(okBtn);
+      btns.appendChild(noBtn);
+      item.appendChild(btns);
+      propCard.appendChild(item);
+    }
+  }
+  if (unappliedPatches.length) {
+    propCard.appendChild(
+      el(
+        "div",
+        "sh-muted-tag sh-mt-sm",
+        `已批准待同步至 01-用户画像与机会筛选.md 的补丁：${unappliedPatches.length} 条（下一次运行日报 prepare 或 sync-profile 时写入主画像）。`
+      )
+    );
+  }
+  root.appendChild(propCard);
+
+  // 3. 实时策略控制台（移动端折叠为可展开面板且持久化状态，避免误触）
+  const ctrlWrap = mobile ? el("details", "sh-card sh-details") : el("section", "sh-card");
+  if (mobile) {
+    if (uiState.profileCtrlOpen) ctrlWrap.open = true;
+    ctrlWrap.addEventListener("toggle", () => {
+      uiState.profileCtrlOpen = ctrlWrap.open;
+    });
+    ctrlWrap.appendChild(el("summary", "sh-details-sum", "展开调整筛选边界（周工时 / 屏蔽词 / 技能打卡 / 下期指令）"));
+  } else {
+    ctrlWrap.appendChild(el("div", "sh-card-head", `<div class="sh-card-title">实时筛选边界调控（修改即时写入 preferences.json，下次日报生效）</div>`));
+  }
+
+  const ctrlBody = el("div", "sh-ctrl-body");
+
+  // 预算与工时上限
+  const numGrid = el("div", "sh-form-grid");
+  const whField = el("label", "sh-field");
+  whField.innerHTML = `<span>每周总工时硬上限（1–20 小时）</span>`;
+  const whInput = document.createElement("input");
+  whInput.type = "number";
+  whInput.step = "0.5";
+  whInput.min = "1";
+  whInput.max = "20";
+  whInput.className = "sh-input";
+  whInput.value = String(prefs.weekly_hours_cap ?? 6);
+  whField.appendChild(whInput);
+
+  const costField = el("label", "sh-field");
+  costField.innerHTML = `<span>单次机会新增费用上限（0–10000 元）</span>`;
+  const costInput = document.createElement("input");
+  costInput.type = "number";
+  costInput.step = "50";
+  costInput.min = "0";
+  costInput.max = "10000";
+  costInput.className = "sh-input";
+  costInput.value = String(prefs.max_cost_cny ?? 1000);
+  costField.appendChild(costInput);
+
+  const noteField = el("label", "sh-field sh-field-wide");
+  noteField.innerHTML = `<span>下期日报临时指令（Scout 探查时直接读取）</span>`;
+  const noteInput = document.createElement("input");
+  noteInput.type = "text";
+  noteInput.className = "sh-input";
+  noteInput.placeholder = "如：期末周先别推高耗时竞赛，只看零成本算力资助或微项目";
+  noteInput.value = prefs.next_run_note || "";
+  noteField.appendChild(noteInput);
+
+  numGrid.appendChild(whField);
+  numGrid.appendChild(costField);
+  numGrid.appendChild(noteField);
+  ctrlBody.appendChild(numGrid);
+
+  const saveBaseBtn = el("button", "sh-btn sh-btn-primary sh-btn-sm sh-mt-sm", "保存预算与临时指令");
+  saveBaseBtn.type = "button";
+  saveBaseBtn.addEventListener("click", async () => {
+    const whRaw = whInput.value.trim();
+    const costRaw = costInput.value.trim();
+    const whVal = whRaw === "" ? NaN : Number(whRaw);
+    const costVal = costRaw === "" ? NaN : Number(costRaw);
+
+    if (!Number.isFinite(whVal) || whVal < 1 || whVal > 20) {
+      new Notice("每周总工时上限须在 1 至 20 小时之间");
+      return;
+    }
+    if (!Number.isFinite(costVal) || costVal < 0 || costVal > 10000) {
+      new Notice("单次机会新增费用上限须在 0 至 10000 元之间");
+      return;
+    }
+
+    await store.savePreferences({
+      weekly_hours_cap: whVal,
+      max_cost_cny: costVal,
+      next_run_note: noteInput.value.trim(),
+    });
+    new Notice("已保存预算与下期临时指令（下次日报生效）");
+  });
+  ctrlBody.appendChild(saveBaseBtn);
+
+  // 屏蔽词标签云
+  ctrlBody.appendChild(renderTagEditor(
+    "显式屏蔽词（命中即硬拦截，如：线下、需组队、长周期）",
+    prefs.blocked_keywords || [],
+    "cinnabar",
+    "输入新屏蔽词回车或点击添加…",
+    (nextTags) => store.savePreferences({ blocked_keywords: nextTags })
+  ));
+
+  // 加权方向标签云
+  ctrlBody.appendChild(renderTagEditor(
+    "偏好加权标签（Scout 优先倾斜）",
+    prefs.boost_tags || [],
+    "pine",
+    "输入加权偏好，如：纯线上、单人可报…",
+    (nextTags) => store.savePreferences({ boost_tags: nextTags })
+  ));
+
+  // 技能成长里程碑打卡
+  const msBox = el("div", "sh-tag-block");
+  msBox.appendChild(el("div", "sh-field-label", "技能成长里程碑（仅勾选你真实掌握的项，不再误判零基础）"));
+  const msWrap = el("div", "sh-badge-row");
+  const curMs = new Set(prefs.skill_milestones || []);
+  for (const m of PRESET_MILESTONES) {
+    const active = curMs.has(m);
+    const b = el("button", `sh-chip-btn ${active ? "is-active" : ""}`, `${active ? "✓ " : ""}${escapeHtml(m)}`);
+    b.type = "button";
+    b.addEventListener("click", () => {
+      const next = new Set(prefs.skill_milestones || []);
+      if (next.has(m)) next.delete(m);
+      else next.add(m);
+      store.savePreferences({ skill_milestones: Array.from(next) });
+    });
+    msWrap.appendChild(b);
+  }
+  msBox.appendChild(msWrap);
+  ctrlBody.appendChild(msBox);
+
+  ctrlWrap.appendChild(ctrlBody);
+  root.appendChild(ctrlWrap);
+
+  // 4. 行为洞察（实时聚合 opportunities 6 态与去除原因）与演进日志
+  const statusCounts = { inbox: 0, active: 0, saved: 0, completed: 0, dismissed: 0, expired: 0 };
+  const reasonMap = new Map();
+  for (const o of opps) {
+    if (statusCounts[o.status] != null) statusCounts[o.status]++;
+    if (o.status === "dismissed" && o.user?.dismiss_reason) {
+      const r = String(o.user.dismiss_reason);
+      reasonMap.set(r, (reasonMap.get(r) || 0) + 1);
+    }
+  }
+  const liveDismissReasons = Array.from(reasonMap.entries())
+    .map(([reason, count]) => ({ reason, count }))
+    .sort((a, b) => b.count - a.count);
+
+  const logCard = el("section", "sh-card");
+  const logHead = el("div", "sh-card-head");
+  logHead.appendChild(el("div", "sh-card-title", "反馈统计与画像演进日志"));
+  if (ins?.updated_at) {
+    logHead.appendChild(el("span", "sh-muted-tag", `洞察生成：${escapeHtml(ins.updated_at)}`));
+  }
+  logCard.appendChild(logHead);
+
+  const statusSummary = STATUS_LABELS.map(([k, lbl]) => `${lbl} ${statusCounts[k]}`).join(" · ");
+  logCard.appendChild(
+    el("div", "sh-opp-desc", `<strong>实时机会库分布（共 ${opps.length} 项）：</strong>${escapeHtml(statusSummary)}`)
+  );
+
+  if (liveDismissReasons.length) {
+    logCard.appendChild(
+      el(
+        "div",
+        "sh-opp-desc",
+        `<strong>高频去除原因（实时聚合）：</strong>${liveDismissReasons.map(x => `${escapeHtml(x.reason)} (${x.count})`).join(" · ")}`
+      )
+    );
+  } else if (ins?.top_dismiss_reasons?.length) {
+    logCard.appendChild(
+      el(
+        "div",
+        "sh-opp-desc",
+        `<strong>高频去除原因：</strong>${ins.top_dismiss_reasons.map(x => `${escapeHtml(x.reason)} (${x.count})`).join(" · ")}`
+      )
+    );
+  }
+
+  if (snap?.evolution_log?.length) {
+    for (const ln of snap.evolution_log.slice(-6).reverse()) {
+      logCard.appendChild(el("div", "sh-item-meta", `• ${escapeHtml(ln)}`));
+    }
+  }
+  root.appendChild(logCard);
+
+  container.appendChild(root);
+}
+
+function renderTagEditor(title, tags, tone, placeholder, onSave) {
+  const block = el("div", "sh-tag-block");
+  block.appendChild(el("div", "sh-field-label", escapeHtml(title)));
+  const row = el("div", "sh-badge-row");
+  for (const t of tags) {
+    const pill = el("span", `sh-pill sh-pill-${tone} sh-pill-rem`, `${escapeHtml(t)} <button type="button" class="sh-x-btn" aria-label="删除">×</button>`);
+    pill.querySelector("button").addEventListener("click", () => {
+      onSave(tags.filter(x => x !== t));
+    });
+    row.appendChild(pill);
+  }
+  if (!tags.length) row.appendChild(el("span", "sh-muted-tag", "暂无"));
+  block.appendChild(row);
+
+  const addRow = el("div", "sh-meta-edit sh-mt-xs");
+  const inp = document.createElement("input");
+  inp.type = "text";
+  inp.className = "sh-input sh-flex-1";
+  inp.placeholder = placeholder;
+  const addFn = () => {
+    const v = inp.value.trim();
+    if (!v || tags.includes(v)) return;
+    inp.value = "";
+    onSave([...tags, v]);
+  };
+  inp.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      addFn();
+    }
+  });
+  const btn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", "添加");
+  btn.type = "button";
+  btn.addEventListener("click", addFn);
+  addRow.appendChild(inp);
+  addRow.appendChild(btn);
+  block.appendChild(addRow);
+  return block;
+}

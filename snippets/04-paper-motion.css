@@ -1,0 +1,211 @@
+:root {
+  --dur-instant: 0ms;
+  --dur-press: 130ms;
+  --dur-micro: 160ms;
+  --dur-ui: 220ms;
+  --dur-exit: 160ms;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out-soft: cubic-bezier(0.65, 0, 0.35, 1);
+
+  --anim-duration-none: 0ms;
+  --anim-duration-superfast: 0ms;
+  --anim-duration-fast: var(--dur-press);
+  --anim-duration-moderate: var(--dur-ui);
+  --anim-duration-slow: 280ms;
+  --anim-motion-smooth: var(--ease-out);
+  --anim-motion-delay: var(--ease-out);
+}
+
+.prompt,
+.prompt .suggestion-item,
+.suggestion-container,
+.suggestion-container .suggestion-item,
+.nav-file-title,
+.nav-folder-title,
+.tree-item-self,
+.workspace-tab-header,
+.workspace-tab-header-inner,
+.tooltip {
+  transition-duration: var(--dur-instant);
+}
+
+/* Override Minimal theme all-property transitions on ribbon and focus mode */
+body.ribbon-vertical-expand:not(.is-mobile) .workspace-ribbon.mod-primary ~ .mod-primary-split :is(.workspace-tab-header-container, .workspace-tab-container, .workspace-sidedock-vault-profile),
+body.minimal-focus-mode .mod-root .workspace-tab-header-container,
+body.minimal-focus-mode .mod-root .workspace-tab-header-container .workspace-tab-header-tab-list,
+body.minimal-focus-mode.show-view-header .mod-root .workspace-leaf :is(.view-header, .view-header-title-container, .view-actions) {
+  transition-property: opacity, transform;
+  transition-duration: var(--dur-micro);
+  transition-timing-function: var(--ease-out);
+  transition-delay: 0ms;
+}
+
+.modal,
+.popover.hover-popover,
+.menu {
+  transition: opacity var(--dur-ui) var(--ease-out), transform var(--dur-ui) var(--ease-out);
+}
+
+.modal {
+  transform-origin: center center;
+}
+
+.popover.hover-popover,
+.menu {
+  transform-origin: center top;
+}
+
+@starting-style {
+  .modal,
+  .popover.hover-popover,
+  .menu {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+}
+
+.callout-fold .svg-icon,
+.collapse-icon svg {
+  transition: transform var(--dur-micro) var(--ease-out);
+}
+
+.callout.is-collapsible .callout-content {
+  transition: opacity var(--dur-ui) var(--ease-out);
+}
+
+@starting-style {
+  .callout.is-collapsible .callout-content {
+    opacity: 0;
+  }
+}
+
+.clickable-icon,
+.modal button,
+.dashboard-wide .block-language-tasks .tasks-copy-button {
+  transition:
+    transform var(--dur-press) var(--ease-out),
+    background-color var(--dur-micro) var(--ease-out),
+    border-color var(--dur-micro) var(--ease-out),
+    color var(--dur-micro) var(--ease-out);
+}
+
+.clickable-icon:active:not(:disabled),
+.modal button:active:not(:disabled),
+.dashboard-wide .block-language-tasks .tasks-copy-button:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.dashboard-wide .tasks-search-filter-box input,
+.dashboard-wide .block-language-tasks input[type="text"],
+.dashboard-wide .block-language-tasks input[type="search"] {
+  transition: border-color var(--dur-micro) var(--ease-out), background-color var(--dur-micro) var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .markdown-rendered a.internal-link,
+  .markdown-rendered a.external-link {
+    transition: background-size var(--dur-ui) var(--ease-out), color var(--dur-micro) var(--ease-out);
+  }
+
+  .markdown-rendered a.internal-link:hover,
+  .markdown-rendered a.external-link:hover {
+    color: var(--paper-accent-hover);
+    background-size: 100% 1px;
+  }
+
+  .markdown-rendered tbody tr,
+  .markdown-source-view.mod-cm6 .cm-table-widget tbody tr {
+    transition: background-color var(--dur-micro) var(--ease-out);
+  }
+
+  .markdown-rendered tbody tr:hover,
+  .markdown-source-view.mod-cm6 .cm-table-widget tbody tr:hover {
+    background-color: var(--paper-surface);
+  }
+
+  :is(.markdown-rendered, .markdown-source-view) .callout[data-callout="success"].is-collapsible {
+    transition: border-color var(--dur-micro) var(--ease-out), background-color var(--dur-micro) var(--ease-out);
+  }
+
+  :is(.markdown-rendered, .markdown-source-view) .callout[data-callout="success"].is-collapsible:hover {
+    border-color: var(--paper-pine-border);
+  }
+
+  :is(.markdown-rendered, .markdown-source-view) .callout[data-callout="success"].is-collapsible .callout-title {
+    transition: background-color var(--dur-micro) var(--ease-out);
+  }
+
+  :is(.markdown-rendered, .markdown-source-view) .callout[data-callout="success"].is-collapsible .callout-title:hover {
+    background-color: var(--paper-pine-bg-hover);
+  }
+
+  .dashboard-wide .block-language-tasks .tasks-copy-button:hover {
+    background-color: var(--paper-card);
+    color: var(--paper-ink);
+  }
+
+  .dashboard-wide .plugin-tasks-list-item {
+    transition: background-color var(--dur-micro) var(--ease-out);
+  }
+
+  .dashboard-wide .plugin-tasks-list-item:hover {
+    background-color: var(--paper-card);
+    border-radius: var(--paper-r-sm);
+  }
+
+  .dashboard-wide .plugin-tasks-list-item .task-edit,
+  .dashboard-wide .plugin-tasks-list-item .task-postpone {
+    transition: opacity var(--dur-micro) var(--ease-out);
+  }
+
+  .dashboard-wide .plugin-tasks-list-item:hover .task-edit,
+  .dashboard-wide .plugin-tasks-list-item:hover .task-postpone {
+    opacity: 0.92;
+  }
+
+  .notice-container .notice .notice-cta:hover {
+    color: var(--paper-canvas);
+  }
+
+  .theme-dark .notice-container .notice .notice-cta:hover {
+    color: var(--paper-ink);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-press: 120ms;
+    --dur-micro: 120ms;
+    --dur-ui: 140ms;
+    --dur-exit: 120ms;
+    --anim-duration-fast: 120ms;
+    --anim-duration-moderate: 140ms;
+    --anim-duration-slow: 150ms;
+  }
+
+  .modal,
+  .popover.hover-popover,
+  .menu {
+    transition: opacity var(--dur-ui) var(--ease-in-out-soft);
+  }
+
+  @starting-style {
+    .modal,
+    .popover.hover-popover,
+    .menu {
+      opacity: 0;
+      transform: none;
+    }
+  }
+
+  .clickable-icon:active:not(:disabled),
+  .modal button:active:not(:disabled),
+  .dashboard-wide .block-language-tasks .tasks-copy-button:active:not(:disabled) {
+    transform: none;
+  }
+
+  .callout-fold .svg-icon,
+  .collapse-icon svg {
+    transition: none;
+  }
+}

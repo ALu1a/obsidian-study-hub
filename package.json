@@ -1,0 +1,14 @@
+{
+  "name": "obsidian-study-hub",
+  "version": "1.1.0",
+  "description": "Study Hub（学业与机会指挥台）Obsidian 插件：整合总工作台、期末复习刷题与挖空背诵、作业快录归档、每日机会分诊及画像控制室。",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

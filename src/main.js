@@ -1,0 +1,701 @@
+// Study Hub（学业与机会指挥台）Obsidian 原生插件主入口（桌面 + 移动端全兼容）
+
+import { Plugin, ItemView, MarkdownRenderChild, MarkdownRenderer, Notice, Component } from "obsidian";
+import { ICONS } from "./icons.js";
+import { diffDays, todayYMD, getMockElapsedSec } from "./core.js";
+import { StudyHubStore } from "./store.js";
+import { renderCommandCenter } from "./views/CommandCenter.js";
+import { renderReviewDeck } from "./views/ReviewDeck.js";
+import { renderHomeworkBoard } from "./views/HomeworkBoard.js";
+import { renderOpportunityExplorer } from "./views/OpportunityExplorer.js";
+import { renderProfileStudio } from "./views/ProfileStudio.js";
+
+const VIEW_TYPE_HUB = "study-hub-view";
+
+const TABS = [
+  { id: "command-center", label: "总指挥台", icon: ICONS.compass },
+  { id: "review", label: "期末复习", icon: ICONS.book },
+  { id: "homework", label: "作业实验", icon: ICONS.checkSquare },
+  { id: "explorer", label: "机会库", icon: ICONS.inbox },
+  { id: "profile", label: "画像控制室", icon: ICONS.sliders },
+];
+
+class StudyHubShell {
+  constructor(containerEl, plugin, initialTab = "command-center", component = null, embedded = false) {
+    this.containerEl = containerEl;
+    this.plugin = plugin;
+    this.store = plugin.store;
+    this.component = component || plugin;
+    this.embedded = embedded;
+    this.activeTab = TABS.some(t => t.id === initialTab) ? initialTab : "command-center";
+    this.containerWidth = 0;
+    this.scrollByTab = {};
+    this._switchingTab = false;
+    this._scrollTabIntoViewPending = false;
+    this.uiState = {
+      quiz: {
+        active: false,
+        course: "",
+        filter: "must-or-wrong",
+        section: "全部",
+        index: 0,
+        revealed: false,
+        ratingPending: false,
+        allQuestions: [],
+      },
+      shellWidth: 0,
+    };
+    this._unsub = null;
+    this._unsubUndo = null;
+    this._resizeObserver = null;
+    this._rootEl = null;
+    this._navEl = null;
+    this._undoHost = null;
+    this._bodyEl = null;
+    this._keyHandler = (e) => this._onKeydown(e);
+  }
+
+  mount() {
+    this.containerEl.empty();
+    this._rootEl = document.createElement("div");
+    this._rootEl.className = `sh-root ${this.embedded ? "sh-embedded" : "sh-standalone"}`;
+
+    this._navEl = document.createElement("nav");
+    this._navEl.className = "sh-tabs";
+    this._navEl.setAttribute("aria-label", "Study Hub 模块导航");
+
+    this._undoHost = document.createElement("div");
+    this._undoHost.className = "sh-undo-host";
+    this._undoHost.style.display = "none";
+
+    this._bodyEl = document.createElement("div");
+    this._bodyEl.className = "sh-body";
+
+    this._rootEl.appendChild(this._navEl);
+    this._rootEl.appendChild(this._undoHost);
+    this._rootEl.appendChild(this._bodyEl);
+    this.containerEl.appendChild(this._rootEl);
+
+    const applyWidth = (w, allowRerender = false) => {
+      if (!w || !this._rootEl) return;
+      const prevNarrow = this.containerWidth > 0 && this.containerWidth <= 768;
+      this.containerWidth = w;
+      this.uiState.shellWidth = w;
+      this._rootEl.classList.toggle("sh-narrow", w <= 768);
+      this._rootEl.classList.toggle("sh-tight", w <= 480);
+      if (allowRerender && prevNarrow !== (w <= 768) && this.store.state.loaded) {
+        const activeEl = document.activeElement;
+        if (!activeEl || !this._rootEl.contains(activeEl) || !["INPUT", "TEXTAREA"].includes(activeEl.tagName)) {
+          this.render();
+        }
+      }
+    };
+
+    const initW = this._rootEl.clientWidth || this.containerEl.clientWidth || window.innerWidth;
+    applyWidth(initW, false);
+
+    if (typeof ResizeObserver !== "undefined") {
+      this._resizeObserver = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          const w = entry.contentRect?.width || this._rootEl?.clientWidth || 0;
+          if (w > 0) applyWidth(w, true);
+        }
+      });
+      this._resizeObserver.observe(this._rootEl);
+    }
+
+    this._unsub = this.store.subscribe(() => this.render());
+    if (typeof this.store.subscribeUndo === "function") {
+      this._unsubUndo = this.store.subscribeUndo(() => this._renderUndoBar());
+    }
+    this.plugin._shells?.add(this);
+    window.addEventListener("keydown", this._keyHandler);
+
+    this.render();
+    this._renderUndoBar();
+    if (!this.store.state.loaded) {
+      this.store.refresh();
+    }
+  }
+
+  destroy() {
+    if (this._unsub) {
+      this._unsub();
+      this._unsub = null;
+    }
+    if (this._unsubUndo) {
+      this._unsubUndo();
+      this._unsubUndo = null;
+    }
+    if (this._resizeObserver) {
+      this._resizeObserver.disconnect();
+      this._resizeObserver = null;
+    }
+    this._unloadQuizChild();
+    this.plugin._shells?.delete(this);
+    window.removeEventListener("keydown", this._keyHandler);
+  }
+
+  _unloadQuizChild() {
+    if (this.uiState._quizRenderChild) {
+      try {
+        this.uiState._quizRenderChild.unload();
+      } catch (_) {
+        // ignore
+      }
+      this.uiState._quizRenderChild = null;
+    }
+  }
+
+  _getScrollParent() {
+    return this.containerEl.closest(".view-content") || this.containerEl;
+  }
+
+  _saveCurrentScroll() {
+    const sp = this._getScrollParent();
+    if (sp) {
+      this.scrollByTab[this.activeTab] = sp.scrollTop;
+    }
+  }
+
+  switchTab(tabId, subState = null) {
+    const validTab = TABS.some(t => t.id === tabId) ? tabId : "command-center";
+    this._saveCurrentScroll();
+    if (this.activeTab === "review" && validTab !== "review" && this.uiState.quiz?.active) {
+      this.uiState.quiz.active = false;
+      this._unloadQuizChild();
+    }
+    this.activeTab = validTab;
+    if (subState && typeof subState === "object") {
+      if (subState.expStatus !== undefined) this.uiState.expStatus = subState.expStatus;
+      if (subState.expDir !== undefined) this.uiState.expDir = subState.expDir;
+      if (subState.expQuery !== undefined) this.uiState.expQuery = subState.expQuery;
+      if ("expandedOppId" in subState) this.uiState.expandedOppId = subState.expandedOppId;
+    }
+    this._switchingTab = true;
+    this._scrollTabIntoViewPending = true;
+    this.render();
+  }
+
+  _onKeydown(e) {
+    if (!this.uiState.quiz?.active || this.activeTab !== "review") return;
+    if (e.repeat || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    if (!this.containerEl.isConnected || this.containerEl.offsetParent === null) return;
+
+    const activeLeaf = this.plugin.app?.workspace?.activeLeaf;
+    if (activeLeaf?.view?.containerEl && !activeLeaf.view.containerEl.contains(this.containerEl)) {
+      return;
+    }
+
+    const target = e.target;
+    if (target && target.nodeType === 1) {
+      const tag = target.tagName || "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "BUTTON" || tag === "A") return;
+      if (target.isContentEditable || (target.closest && target.closest(".cm-editor"))) return;
+    }
+
+    const qz = this.uiState.quiz;
+    if (qz.ratingPending) return;
+
+    if (e.code === "Space") {
+      e.preventDefault();
+      qz.revealed = !qz.revealed;
+      this.render();
+    } else if (qz.revealed && (e.code === "Digit1" || e.code === "Digit2" || e.code === "Digit3")) {
+      const btnMap = { Digit1: ".sh-btn-pine", Digit2: ".sh-btn-ochre", Digit3: ".sh-btn-danger" };
+      const btn = this.containerEl.querySelector(`.sh-quiz-dock ${btnMap[e.code]}`);
+      if (btn && !btn.disabled) {
+        e.preventDefault();
+        btn.click();
+      }
+    }
+  }
+
+  async startQuiz(courseName, defaultFilter = "must-or-wrong") {
+    const course = this.store.state.courses.find(c => c.course === courseName);
+    if (!course || !course.questionBankPath) {
+      new Notice(`未找到「${courseName}」的刷题总汇文件`);
+      return;
+    }
+    const questions = await this.store.getQuestionsForCourse(course.course, course.questionBankPath);
+    if (!questions.length) {
+      new Notice(`未能从「${courseName}」题库解析出题目`);
+      return;
+    }
+    const progressMap = this.store.state.studyProgress.questions || {};
+    const hasFilterHits = defaultFilter === "must"
+      ? questions.some(q => q.priority === "must")
+      : defaultFilter === "wrong"
+        ? questions.some(q => ["wrong", "fuzzy"].includes(progressMap[q.id]?.state))
+        : defaultFilter === "must-or-wrong"
+          ? questions.some(q => q.priority === "must" || ["wrong", "fuzzy"].includes(progressMap[q.id]?.state))
+          : true;
+
+    this._saveCurrentScroll();
+    this.activeTab = "review";
+    this._switchingTab = true;
+    this._scrollTabIntoViewPending = true;
+    this.uiState.quiz = {
+      active: true,
+      course: course.course,
+      displayName: course.displayName || course.course,
+      sourcePath: course.questionBankPath,
+      allQuestions: questions,
+      filter: hasFilterHits ? defaultFilter : "all",
+      section: "全部",
+      index: 0,
+      revealed: false,
+      ratingPending: false,
+      shuffledOrder: null,
+    };
+    this.render();
+  }
+
+  _renderUndoBar() {
+    if (!this._undoHost) return;
+    this._undoHost.empty();
+    const entry = this.store.state.undoEntry;
+    if (!entry) {
+      this._undoHost.style.display = "none";
+      return;
+    }
+    this._undoHost.style.display = "";
+    const undoBar = document.createElement("div");
+    undoBar.className = "sh-undo-bar";
+
+    const labelSpan = document.createElement("span");
+    labelSpan.textContent = String(entry.label || "");
+    undoBar.appendChild(labelSpan);
+
+    const uBtn = document.createElement("button");
+    uBtn.type = "button";
+    uBtn.className = "sh-btn sh-btn-ghost sh-btn-sm";
+    uBtn.innerHTML = ICONS.undo(13);
+    const btnText = document.createElement("span");
+    btnText.textContent = "撤销";
+    uBtn.appendChild(btnText);
+    uBtn.addEventListener("click", () => this.store.triggerUndo());
+    undoBar.appendChild(uBtn);
+
+    this._undoHost.appendChild(undoBar);
+  }
+
+  render() {
+    if (!this._rootEl || !this._navEl || !this._bodyEl) return;
+
+    const scrollParent = this._getScrollParent();
+    if (!this._switchingTab) {
+      this._saveCurrentScroll();
+    }
+
+    // 顶部统一导航 Tab 栏
+    this._navEl.empty();
+    const inboxCount = this.store.state.opportunities.filter(o => o.status === "inbox").length;
+    const todoCount = this.store.state.homeworks.todo.filter(h => !h.completed).length;
+
+    for (const t of TABS) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `sh-tab ${this.activeTab === t.id ? "is-active" : ""}`;
+      let badge = "";
+      if (t.id === "homework" && todoCount > 0) badge = `<span class="sh-tab-badge">${todoCount}</span>`;
+      if (t.id === "explorer" && inboxCount > 0) badge = `<span class="sh-tab-badge is-accent">${inboxCount}</span>`;
+      btn.innerHTML = `${t.icon(14)}<span>${t.label}</span>${badge}`;
+      btn.addEventListener("click", () => this.switchTab(t.id));
+      this._navEl.appendChild(btn);
+    }
+
+    // 若 store 不支持 subscribeUndo（向后兼容），仍同步刷新 Undo 条
+    if (!this._unsubUndo) {
+      this._renderUndoBar();
+    }
+
+    this._bodyEl.empty();
+    const callbacks = {
+      switchTab: (tabId, subState) => this.switchTab(tabId, subState),
+      rerender: () => this.render(),
+      toggleCloze: () => this.plugin.toggleClozeMode(),
+      startQuiz: (course, filter) => this.startQuiz(course, filter),
+    };
+
+    if (!this.store.state.loaded) {
+      this._bodyEl.innerHTML = `<div class="sh-empty">正在载入全库数据…</div>`;
+    } else if (this.activeTab === "command-center") {
+      renderCommandCenter(this._bodyEl, this.store, this.uiState, callbacks);
+    } else if (this.activeTab === "review") {
+      renderReviewDeck(this._bodyEl, this.store, this.uiState, callbacks, { MarkdownRenderer, Component }, this.component);
+    } else if (this.activeTab === "homework") {
+      renderHomeworkBoard(this._bodyEl, this.store, this.uiState, callbacks);
+    } else if (this.activeTab === "explorer") {
+      renderOpportunityExplorer(this._bodyEl, this.store, this.uiState, callbacks);
+    } else if (this.activeTab === "profile") {
+      renderProfileStudio(this._bodyEl, this.store, this.uiState, callbacks);
+    }
+
+    const targetScroll = this.scrollByTab[this.activeTab] || 0;
+    if (scrollParent) {
+      scrollParent.scrollTop = targetScroll;
+    }
+    this._switchingTab = false;
+
+    if (this._scrollTabIntoViewPending) {
+      this._scrollTabIntoViewPending = false;
+      const activeBtn = this._navEl.querySelector(".sh-tab.is-active");
+      if (activeBtn && typeof activeBtn.scrollIntoView === "function") {
+        activeBtn.scrollIntoView({ block: "nearest", inline: "center" });
+      }
+    }
+  }
+}
+
+class StudyHubItemView extends ItemView {
+  constructor(leaf, plugin, initialTab = "command-center") {
+    super(leaf);
+    this.plugin = plugin;
+    this.initialTab = initialTab;
+    this.shell = null;
+  }
+
+  getViewType() {
+    return VIEW_TYPE_HUB;
+  }
+
+  getDisplayText() {
+    return "Study Hub · 学业与机会指挥台";
+  }
+
+  getIcon() {
+    return "compass";
+  }
+
+  getState() {
+    return {
+      activeTab: this.shell ? this.shell.activeTab : this.initialTab,
+    };
+  }
+
+  async setState(state, result) {
+    if (state && typeof state.activeTab === "string" && TABS.some(t => t.id === state.activeTab)) {
+      this.setTab(state.activeTab);
+    }
+    await super.setState(state, result);
+  }
+
+  async onOpen() {
+    const content = this.containerEl.children[1];
+    content.empty();
+    content.addClass("sh-leaf-wrap");
+    this.shell = new StudyHubShell(content, this.plugin, this.initialTab, this, false);
+    this.shell.mount();
+  }
+
+  async onClose() {
+    if (this.shell) {
+      this.shell.destroy();
+      this.shell = null;
+    }
+  }
+
+  setTab(tabId) {
+    const valid = TABS.some(t => t.id === tabId) ? tabId : "command-center";
+    this.initialTab = valid;
+    if (this.shell) {
+      this.shell.switchTab(valid);
+    }
+  }
+}
+
+class StudyHubCodeBlockChild extends MarkdownRenderChild {
+  constructor(containerEl, plugin, viewName) {
+    super(containerEl);
+    this.shell = new StudyHubShell(containerEl, plugin, viewName, this, true);
+  }
+
+  onload() {
+    this.shell.mount();
+  }
+
+  onunload() {
+    this.shell.destroy();
+  }
+}
+
+export default class StudyHubPlugin extends Plugin {
+  async onload() {
+    document.body.classList.add("sh-plugin-active");
+    this.store = new StudyHubStore(this.app, {
+      loadData: () => this.loadData(),
+      saveData: (d) => this.saveData(d),
+    });
+
+    this._mockTicker = null;
+    this._midnightTimer = null;
+    this._shells = new Set();
+
+    try {
+      const persisted = await this.loadData();
+      if (persisted && persisted.mockTimer && persisted.mockTimer.active) {
+        this.store.state.mockTimer = persisted.mockTimer;
+      }
+    } catch (_) {
+      // ignore corrupted plugin data
+    }
+
+    // 挖空点击委托：同时支持阅读视图 <mark> 与实时预览非光标行 .cm-highlight
+    this.registerDomEvent(document, "click", (ev) => {
+      if (!this.store.state.clozeMode) return;
+      const rawTarget = ev.target;
+      if (!rawTarget || !rawTarget.closest) return;
+      const clozeLeaf = rawTarget.closest(".sh-cloze-leaf");
+      if (!clozeLeaf) return;
+
+      const mark = rawTarget.closest("mark");
+      if (mark) {
+        if (mark.closest('.callout:not([data-callout="success"])')) return;
+        mark.classList.toggle("sh-revealed");
+        return;
+      }
+
+      const cmHighlight = rawTarget.closest(
+        ".cm-s-obsidian .cm-line:not(.cm-active) span.cm-highlight:not(.cm-formatting-highlight)"
+      );
+      if (cmHighlight) {
+        if (cmHighlight.closest('.callout:not([data-callout="success"])')) return;
+        const nextReveal = !cmHighlight.classList.contains("sh-revealed");
+        const isGroupSpan = (node) =>
+          node && node.nodeType === 1 && node.matches("span.cm-highlight:not(.cm-formatting-highlight)");
+        const run = [cmHighlight];
+        let prev = cmHighlight.previousElementSibling;
+        while (isGroupSpan(prev)) {
+          run.unshift(prev);
+          prev = prev.previousElementSibling;
+        }
+        let next = cmHighlight.nextElementSibling;
+        while (isGroupSpan(next)) {
+          run.push(next);
+          next = next.nextElementSibling;
+        }
+        for (const sp of run) {
+          sp.classList.toggle("sh-revealed", nextReveal);
+        }
+      }
+    });
+
+    // 注册全页视图
+    this.registerView(VIEW_TYPE_HUB, (leaf) => new StudyHubItemView(leaf, this));
+
+    // 注册 Markdown 代码块处理器 ```study-hub
+    this.registerMarkdownCodeBlockProcessor("study-hub", (source, el, ctx) => {
+      const m = String(source || "").match(/view\s*:\s*([a-z-]+)/i);
+      const viewName = m ? m[1].trim().toLowerCase() : "command-center";
+      ctx.addChild(new StudyHubCodeBlockChild(el, this, viewName));
+    });
+
+    // 左侧 Ribbon 图标
+    this.addRibbonIcon("compass", "打开 Study Hub（学业与机会指挥台）", () => {
+      this.openHubTab("command-center");
+    });
+
+    // 6 个命令面板快捷入口
+    this.addCommand({
+      id: "open-command-center",
+      name: "打开总指挥台（Command Center）",
+      callback: () => this.openHubTab("command-center"),
+    });
+    this.addCommand({
+      id: "open-review-deck",
+      name: "打开期末复习作战室 & 极速刷题",
+      callback: () => this.openHubTab("review"),
+    });
+    this.addCommand({
+      id: "open-homework-board",
+      name: "打开作业与实验作战板",
+      callback: () => this.openHubTab("homework"),
+    });
+    this.addCommand({
+      id: "open-opportunity-explorer",
+      name: "打开机会库与极速分诊",
+      callback: () => this.openHubTab("explorer"),
+    });
+    this.addCommand({
+      id: "open-profile-studio",
+      name: "打开个人画像与筛选策略控制室",
+      callback: () => this.openHubTab("profile"),
+    });
+    this.addCommand({
+      id: "toggle-cloze-mode",
+      name: "切换全局 ==关键词== 挖空背诵模式",
+      callback: () => this.toggleClozeMode(),
+    });
+
+    // 状态栏四维极简徽章（仅桌面端有 statusBar，移动端安全跳过）
+    if (typeof this.addStatusBarItem === "function") {
+      const sb = this.addStatusBarItem();
+      if (sb) {
+        this.statusBarEl = sb;
+        this.statusBarEl.addClass("sh-status-bar");
+        this.statusBarEl.addEventListener("click", () => this.openHubTab("command-center"));
+        this.store.subscribe(() => this._updateStatusBar());
+      }
+    }
+
+    // 同步当前已打开复习笔记/题库页签的挖空作用域类
+    this.registerEvent(this.app.workspace.on("active-leaf-change", () => this._syncClozeLeafClasses()));
+    this.registerEvent(this.app.workspace.on("file-open", () => this._syncClozeLeafClasses()));
+    this.registerEvent(this.app.workspace.on("layout-change", () => this._syncClozeLeafClasses()));
+
+    // 监听三模块文件及元数据缓存变更自动防抖刷新
+    const watchedPath = (p) =>
+      typeof p === "string" && (
+        p.startsWith("复习/") ||
+        p === "作业/00-作业索引.md" ||
+        p.startsWith("日报/")
+      );
+    this.registerEvent(this.app.vault.on("modify", (f) => { if (watchedPath(f?.path)) this.store.scheduleRefresh(220, f.path); }));
+    this.registerEvent(this.app.vault.on("create", (f) => { if (watchedPath(f?.path)) this.store.scheduleRefresh(220, f.path); }));
+    this.registerEvent(this.app.vault.on("delete", (f) => { if (watchedPath(f?.path)) this.store.scheduleRefresh(220, f.path); }));
+    this.registerEvent(this.app.vault.on("rename", (f, oldPath) => {
+      if (watchedPath(f?.path)) this.store.scheduleRefresh(220, f.path);
+      else if (watchedPath(oldPath)) this.store.scheduleRefresh(220, oldPath);
+    }));
+    this.registerEvent(this.app.metadataCache.on("changed", (f) => {
+      if (watchedPath(f?.path)) this.store.scheduleRefresh(220, f.path);
+    }));
+    this.registerEvent(this.app.metadataCache.on("resolved", () => {
+      this.store.scheduleRefresh(220);
+    }));
+
+    // 全局单例 1s 模考倒计时 ticker 与 60s 跨午夜刷新
+    this._mockTicker = setInterval(() => this._onMockTick(), 1000);
+    this._midnightTimer = setInterval(() => {
+      if (this.store && this.store.state.loaded && todayYMD() !== this.store.state.today) {
+        this.store.refresh();
+      }
+    }, 60000);
+
+    this.app.workspace.onLayoutReady(() => {
+      this._syncClozeLeafClasses();
+      this.store.refresh();
+    });
+  }
+
+  onunload() {
+    if (this._mockTicker) {
+      clearInterval(this._mockTicker);
+      this._mockTicker = null;
+    }
+    if (this._midnightTimer) {
+      clearInterval(this._midnightTimer);
+      this._midnightTimer = null;
+    }
+    if (this._shells) {
+      for (const shell of [...this._shells]) {
+        shell.destroy();
+      }
+      this._shells.clear();
+    }
+    if (this.store && typeof this.store.dispose === "function") {
+      this.store.dispose();
+    }
+    document.body.classList.remove("sh-plugin-active");
+    document.body.classList.remove("sh-cloze-mode");
+    document.querySelectorAll(".sh-cloze-leaf").forEach(el => el.classList.remove("sh-cloze-leaf"));
+    document.querySelectorAll("mark.sh-revealed, .cm-highlight.sh-revealed").forEach(el => el.classList.remove("sh-revealed"));
+  }
+
+  _onMockTick() {
+    const mt = this.store?.state?.mockTimer;
+    if (!mt || !mt.active) return;
+    const elapsed = getMockElapsedSec(mt);
+    const remain = Math.max(0, (mt.durationSec || 0) - elapsed);
+    if (remain === 0 && !mt.alertedZero) {
+      if (typeof this.store.updateMockTimer === "function") {
+        this.store.updateMockTimer({ alertedZero: true });
+      } else {
+        mt.alertedZero = true;
+      }
+      new Notice(`「${mt.displayName || mt.course}」模拟考倒计时已归零（未自动交卷，请核对后手动交卷记录）`, 8000);
+    }
+    if (mt.running) {
+      const h = Math.floor(remain / 3600);
+      const m = Math.floor((remain % 3600) / 60);
+      const s = remain % 60;
+      const clockText = `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+      const elapsedMinText = `已用 ${Math.floor(elapsed / 60)} 分钟`;
+      document.querySelectorAll(".sh-root [data-sh-clock]").forEach((el) => {
+        el.textContent = clockText;
+      });
+      document.querySelectorAll(".sh-root [data-sh-elapsed-min]").forEach((el) => {
+        el.textContent = elapsedMinText;
+      });
+      this._updateStatusBar();
+    }
+  }
+
+  _isClozeEligiblePath(filePath) {
+    if (!filePath || typeof filePath !== "string") return false;
+    return /^复习\/[^/]+\/(?:notes|questions)\//.test(filePath);
+  }
+
+  _syncClozeLeafClasses() {
+    const active = Boolean(this.store?.state?.clozeMode);
+    this.app.workspace.iterateAllLeaves((leaf) => {
+      const container = leaf?.view?.containerEl;
+      if (!container) return;
+      const filePath = leaf?.view?.file?.path || "";
+      const eligible = active && this._isClozeEligiblePath(filePath);
+      container.classList.toggle("sh-cloze-leaf", eligible);
+    });
+  }
+
+  toggleClozeMode() {
+    const next = !this.store.state.clozeMode;
+    this.store.state.clozeMode = next;
+    document.body.classList.toggle("sh-cloze-mode", next);
+    this._syncClozeLeafClasses();
+    if (!next) {
+      document.querySelectorAll("mark.sh-revealed, .cm-highlight.sh-revealed").forEach(m => m.classList.remove("sh-revealed"));
+    }
+    new Notice(next ? "已开启挖空背诵（仅作用于复习笔记与题库正文/答案）" : "已关闭挖空背诵模式");
+    this.store.emit();
+  }
+
+  async openHubTab(tabId = "command-center") {
+    const leaves = this.app.workspace.getLeavesOfType(VIEW_TYPE_HUB);
+    let leaf = leaves[0];
+    if (!leaf) {
+      leaf = this.app.workspace.getLeaf("tab");
+      await leaf.setViewState({ type: VIEW_TYPE_HUB, active: true });
+    }
+    this.app.workspace.revealLeaf(leaf);
+    if (leaf.view && typeof leaf.view.setTab === "function") {
+      leaf.view.setTab(tabId);
+    }
+  }
+
+  _updateStatusBar() {
+    if (!this.statusBarEl) return;
+    const { state } = this.store;
+    if (!state.loaded) return;
+
+    let mockPrefix = "";
+    const mt = state.mockTimer;
+    if (mt && mt.active) {
+      const remain = Math.max(0, (mt.durationSec || 0) - getMockElapsedSec(mt));
+      const mins = Math.floor(remain / 60);
+      const secs = remain % 60;
+      const tag = mt.running ? "模考" : "模考暂停";
+      mockPrefix = `${tag} ${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")} · `;
+    }
+
+    const nextExam = state.courses.find(c => c.examDate && !c.examPassed);
+    const examPart = nextExam
+      ? `考:${diffDays(nextExam.examDate, state.today)}天`
+      : "考:完";
+    const hwCnt = state.homeworks.todo.filter(h => !h.completed).length;
+    const inboxCnt = state.opportunities.filter(o => o.status === "inbox").length;
+    const activeCnt = state.opportunities.filter(o => o.status === "active").length;
+    const clozeTag = state.clozeMode ? " · 挖空中" : "";
+    this.statusBarEl.setText(`${mockPrefix}${examPart} · 作业:${hwCnt} · 机会:${activeCnt}/${inboxCnt}${clozeTag}`);
+  }
+}
