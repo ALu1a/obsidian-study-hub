@@ -1,11 +1,10 @@
 /* ==========================================================================
- * Study Hub（学业与机会指挥台）样式表 v1.2
- * 100% 复用 editorial-paper.css 暖纸出版色盘，并自带浅/深色跨端兜底变量
+ * Study Hub（学业与机会指挥台）样式表 v1.1.0
+ * 配套 snippets/01-paper-tokens.css 暖纸出版色盘（--paper-* 定义 + --ep-* 别名），并自带浅/深色跨端兜底变量
  * 彻底复位 Obsidian / Minimal 全局 button/input 劫持，桌面+移动端出版级排版
  * ========================================================================== */
 
-/* 1. 插件激活时隐藏静态零白屏兜底块（同时兼容 div 与原生 sh-fallback Callout） */
-body.sh-plugin-active .sh-static-fallback,
+/* 1. 插件激活时隐藏静态零白屏兜底 Callout（sh-fallback） */
 body.sh-plugin-active .callout[data-callout="sh-fallback"] {
   display: none !important;
 }
@@ -225,9 +224,7 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
 }
 
 .markdown-rendered .sh-root button:disabled,
-.sh-root button:disabled,
-.markdown-rendered .sh-root button.is-disabled,
-.sh-root button.is-disabled {
+.sh-root button:disabled {
   opacity: 0.52;
   cursor: not-allowed !important;
   pointer-events: none;
@@ -239,13 +236,9 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
 }
 
 /* 4. 顶部导航栏（留足焦点环安全边距 + 溢出渐变提示） */
-.sh-tabs {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  border-bottom: 1px solid var(--sh-border);
-  padding: 4px 4px 8px;
-  overflow-x: auto;
+/* 横向溢出渐变与隐藏滚动条，由 .sh-tabs 与 .sh-subtabs 共用 */
+.sh-tabs,
+.sh-subtabs {
   scrollbar-width: none;
   background-image:
     linear-gradient(to right, var(--sh-canvas), var(--sh-canvas)),
@@ -257,7 +250,17 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
   background-size: 16px 100%, 16px 100%, 10px 100%, 10px 100%;
   background-attachment: local, local, scroll, scroll;
 }
-.sh-tabs::-webkit-scrollbar { display: none; }
+.sh-tabs::-webkit-scrollbar,
+.sh-subtabs::-webkit-scrollbar { display: none; }
+
+.sh-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-bottom: 1px solid var(--sh-border);
+  padding: 4px 4px 8px;
+  overflow-x: auto;
+}
 
 .markdown-rendered .sh-root button.sh-tab,
 .sh-root button.sh-tab {
@@ -342,8 +345,7 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
   color: var(--sh-ink);
 }
 
-.sh-alert-banner,
-.sh-error-banner {
+.sh-alert-banner {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -699,22 +701,6 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
   gap: 8px;
   flex-wrap: wrap;
 }
-.sh-cal-nav-btns {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.sh-cal-range {
-  font-size: 12px;
-  font-family: var(--ep-font-mono, monospace);
-  font-variant-numeric: tabular-nums;
-  color: var(--sh-muted);
-}
-.sh-cal-window-hint {
-  font-size: 12px;
-  color: var(--sh-muted);
-}
 
 .sh-seg {
   display: inline-flex;
@@ -848,14 +834,7 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
 .sh-root button.sh-cal-more:hover {
   background-color: var(--sh-card);
 }
-.sh-cal-more:not(button) {
-  font-size: 11px;
-  color: var(--sh-muted);
-  padding-left: 2px;
-}
 
-.sh-cal-day-detail,
-.sh-cal-popover,
 .sh-cal-expanded {
   margin-top: 4px;
   padding: 12px 14px;
@@ -1149,18 +1128,7 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
   gap: 6px;
   overflow-x: auto;
   padding: 3px 4px;
-  scrollbar-width: none;
-  background-image:
-    linear-gradient(to right, var(--sh-canvas), var(--sh-canvas)),
-    linear-gradient(to left, var(--sh-canvas), var(--sh-canvas)),
-    linear-gradient(to right, var(--sh-scroll-shadow), transparent),
-    linear-gradient(to left, var(--sh-scroll-shadow), transparent);
-  background-position: left center, right center, left center, right center;
-  background-repeat: no-repeat;
-  background-size: 16px 100%, 16px 100%, 10px 100%, 10px 100%;
-  background-attachment: local, local, scroll, scroll;
 }
-.sh-subtabs::-webkit-scrollbar { display: none; }
 
 .markdown-rendered .sh-root button.sh-subtab,
 .sh-root button.sh-subtab {
@@ -1199,12 +1167,6 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
 .sh-opp-list { display: flex; flex-direction: column; gap: 10px; }
 .sh-opp-title { font-size: 15px; font-weight: 600; line-height: 1.4; }
 .sh-opp-desc { font-size: 13px; color: var(--sh-ink-2); line-height: 1.55; }
-.sh-expired-reason,
-.sh-opp-expired-reason {
-  font-size: 12.5px;
-  color: var(--sh-cinnabar);
-  line-height: 1.45;
-}
 .sh-opp-detail {
   padding-top: 10px;
   border-top: 1px dashed var(--sh-border);
@@ -1234,11 +1196,8 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
   border-color: var(--sh-muted);
 }
 .sh-root .sh-input:focus,
-.sh-root .sh-input:focus-visible,
 .sh-root .sh-select:focus,
-.sh-root .sh-select:focus-visible,
-.sh-root .sh-date-inline:focus,
-.sh-root .sh-date-inline:focus-visible {
+.sh-root .sh-date-inline:focus {
   box-shadow: none !important;
   border-color: var(--sh-focus);
   outline: 2px solid var(--sh-focus);
