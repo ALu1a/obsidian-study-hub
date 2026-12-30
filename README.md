@@ -37,12 +37,26 @@
 环境要求：Node.js >= 18（无需安装任何 npm 依赖）。
 
 ```bash
-# 运行全部单元测试
+# 运行全部单元测试（含核心逻辑、数据层、打包产物与移动端红线校验）
 npm test
 
 # 仅构建到 dist/（产出 main.js、manifest.json、styles.css）
 npm run build
+
+# 提交 PR 前一键全量校验（CI 同款入口）
+npm run check
 ```
+
+## CI 与 PR 校验
+
+仓库已配置 [GitHub Actions CI](.github/workflows/ci.yml)，在每次向 `main` 提交 PR 或推送时自动在 Node 20 与 Node 22 环境下运行 `npm run check`：
+
+- 核心纯函数与数据层集成单测（`tests/core.test.mjs`、`tests/store.test.mjs`）
+- 打包产物加载与插件类导出冒烟测试（`tests/bundle.test.mjs`）
+- `manifest.json` 与 `package.json` 版本及必填字段一致性检查
+- `styles.css` 与 `snippets/*.css` 语法括号平衡检查
+- 移动端兼容性（禁止 `src/` 引入 Node 内置模块）与硬编码本机路径拦截
+- 自动产出并上传 `study-hub-dist` 构建产物（保留 7 天，便于在 PR 中直接下载实测）
 
 ### 一键同步到本地 Obsidian 知识库
 
