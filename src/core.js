@@ -765,7 +765,7 @@ export function buildCalendarEvents(exams, homeworks, opportunities, options = {
     for (const opp of opportunities || []) {
       if (!allowedStatuses.has(opp.status)) continue;
       const dl = opp.next_deadline;
-      if (!dl || dl < today) continue;
+      if (!isValidYmdDate(dl) || dl < today) continue;
       events.push({
         id: `opp-${opp.id}`,
         date: dl,

@@ -55,6 +55,7 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
 
   // 1. 顶部四维态势栏
   const nextExam = state.courses.find(c => c.examDate && !c.examPassed) || null;
+  const hasScheduledExam = state.courses.some(c => Boolean(c.examDate));
   const examLeft = nextExam ? diffDays(nextExam.examDate, today) : null;
   const todoHws = state.homeworks.todo.filter(h => !h.completed);
   const urgentHws = todoHws.filter(h => h.due && diffDays(h.due, today) <= 3);
@@ -95,8 +96,10 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
 
   addKpi(
     "下一场考试",
-    nextExam ? (examLeft === 0 ? "今日开考" : `剩 ${examLeft} 天`) : "本季已考完",
-    nextExam ? `${nextExam.displayName || nextExam.course} · ${nextExam.examDate.slice(5)}` : "可前往复习室封存课程",
+    nextExam ? (examLeft === 0 ? "今日开考" : `剩 ${examLeft} 天`) : (hasScheduledExam ? "本季已考完" : "暂无已排考期"),
+    nextExam
+      ? `${nextExam.displayName || nextExam.course} · ${nextExam.examDate.slice(5)}`
+      : (hasScheduledExam ? "可前往复习室封存课程" : "当前课程均未设置考期"),
     nextExam && examLeft <= 2 ? "cinnabar" : "indigo",
     () => callbacks.switchTab("review")
   );
@@ -641,16 +644,27 @@ function renderAgendaTimeline(events, today, store, uiState, callbacks) {
 
   const weekNames = ["日", "一", "二", "三", "四", "五", "六"];
   for (const [dtStr, list] of groups.entries()) {
-    const dt = parseYMD(dtStr);
-    const left = diffDays(dtStr, today);
+    const safeStr = typeof dtStr === "string" ? dtStr : "";
+    const dt = parseYMD(safeStr);
+    const left = dt ? diffDays(safeStr, today) : null;
     const isOverdue = left !== null && left < 0;
-    const leftTxt = left === 0 ? "今天" : left === 1 ? "明天" : left > 1 ? `${left}天后` : `逾期${-left}天`;
+    const leftTxt = left === null
+      ? "日期待核"
+      : left === 0
+        ? "今天"
+        : left === 1
+          ? "明天"
+          : left > 1
+            ? `${left}天后`
+            : `逾期${-left}天`;
+    const mdHtml = dt ? escapeHtml(safeStr.slice(5)) : escapeHtml(safeStr || "待核");
+    const wkHtml = dt ? `周${weekNames[dt.getDay()]} · ${leftTxt}` : leftTxt;
     const row = el("div", `sh-agenda-day ${left === 0 ? "is-today" : ""} ${isOverdue ? "is-overdue" : ""}`);
     row.appendChild(
       el(
         "div",
         "sh-agenda-date",
-        `<div class="sh-agenda-md">${dtStr.slice(5)}</div><div class="sh-agenda-wk">周${dt ? weekNames[dt.getDay()] : ""} · ${leftTxt}</div>`
+        `<div class="sh-agenda-md">${mdHtml}</div><div class="sh-agenda-wk">${wkHtml}</div>`
       )
     );
     const items = el("div", "sh-agenda-events");
