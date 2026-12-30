@@ -11,116 +11,39 @@ import {
   isSafeExternalUrl,
   isOppDeadlineExpired,
 } from "../core.js";
+import {
+  el,
+  escapeHtml,
+  alertSvg,
+  round1,
+  getOppDefaultWeeklyHoursUpper,
+  getOppEffectiveWeeklyHours,
+  getBudgetWarningText,
+  getCourseDeckCount,
+  isNarrow,
+} from "./shared.js";
 
-function el(tag, cls = "", html = "") {
-  const node = document.createElement(tag);
-  if (cls) node.className = cls;
-  if (html) node.innerHTML = html;
-  return node;
-}
-
-function escapeHtml(s) {
-  return String(s || "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
-
-function alertSvg(size = 14) {
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`;
-}
-
-function round1(n) {
-  return Math.round(n * 10) / 10;
-}
-
-function getOppDefaultWeeklyHoursUpper(opp) {
-  if (Array.isArray(opp?.weekly_hours)) {
-    const hi = typeof opp.weekly_hours[1] === "number" ? opp.weekly_hours[1] : opp.weekly_hours[0];
-    if (typeof hi === "number" && Number.isFinite(hi) && hi >= 0) return hi;
-  } else if (typeof opp?.weekly_hours === "number" && Number.isFinite(opp.weekly_hours) && opp.weekly_hours >= 0) {
-    return opp.weekly_hours;
-  }
-  return 0;
-}
-
-function getOppEffectiveWeeklyHours(opp) {
-  const custom = opp?.user?.custom_weekly_hours;
-  if (typeof custom === "number" && Number.isFinite(custom) && custom >= 0) {
-    return custom;
-  }
-  return getOppDefaultWeeklyHoursUpper(opp);
-}
-
-function getBudgetWarningText({ usedHours, capHours, oppHours = 0, isAdopt = false }) {
-  const used = round1(usedHours);
-  const cap = round1(capHours);
-  const add = round1(oppHours);
-  const projected = round1(used + add);
-  const overNow = round1(used - cap);
-  const overProj = round1(projected - cap);
-  const remain = Math.max(0, round1(cap - used));
-
-  if (!isAdopt) {
-    if (used > cap) {
-      return `周工时已超上限 ${overNow}h（当前 ${used}h / 上限 ${cap}h），建议下调在研工时或暂缓部分项目。`;
-    }
-    return null;
-  }
-
-  if (used > cap) {
-    return `在研工时已超上限（当前 ${used}/${cap}h，剩余 0h），再采纳预计达 ${projected}h/周。`;
-  }
-  if (used >= cap && add > 0) {
-    return `本周剩余工时已用尽（${used}/${cap}h），再采纳预计达 ${projected}h/周（超上限 ${overProj}h）。`;
-  }
-  if (projected > cap) {
-    return `采纳后预计 ${projected}h/周，将超上限 ${overProj}h（当前 ${used}/${cap}h，仅剩 ${remain}h）。`;
-  }
-  return null;
-}
-
-function isNarrowViewport(uiState) {
-  const w = uiState?.shellWidth || window.innerWidth;
-  return document.body.classList.contains("is-phone") || w <= 768;
-}
-
-function getCourseDeckCount(store, course, filter) {
-  const cached = course.questionBankPath && store.questionCache?.get(course.questionBankPath)?.questions;
-  if (!cached) {
-    const qs = course.qStats || {};
-    if (filter === "must") return qs.must || 0;
-    if (filter === "wrong") return (qs.wrong || 0) + (qs.fuzzy || 0);
-    if (filter === "must-or-wrong") return Math.min(qs.total || 0, (qs.must || 0) + (qs.wrong || 0) + (qs.fuzzy || 0));
-    return qs.total || 0;
-  }
-  const progressMap = store.state.studyProgress?.questions || {};
-  return cached.filter(q => {
-    if (filter === "must") return q.priority === "must";
-    if (filter === "wrong") return ["wrong", "fuzzy"].includes(progressMap[q.id]?.state);
-    if (filter === "must-or-wrong") return q.priority === "must" || ["wrong", "fuzzy"].includes(progressMap[q.id]?.state);
-    return true;
-  }).length;
+function switchToExplorer(callbacks, expStatus, expandedOppId) {
+  callbacks.switchTab("explorer", {
+    expStatus,
+    expDir: "全部方向",
+    expQuery: "",
+    expandedOppId,
+  });
 }
 
 function openCalendarEvent(ev, store, callbacks) {
   if (ev.path) {
     store.openFile(ev.path);
   } else if (ev.oppId) {
-    callbacks.switchTab("explorer", {
-      expStatus: ev.payload?.status || "active",
-      expDir: "全部方向",
-      expQuery: "",
-      expandedOppId: ev.oppId,
-    });
+    switchToExplorer(callbacks, ev.payload?.status || "active", ev.oppId);
   }
 }
 
 export function renderCommandCenter(container, store, uiState, callbacks) {
   const { state } = store;
   const today = state.today;
-  const isMobile = isNarrowViewport(uiState);
+  const isMobile = isNarrow(uiState);
 
   if (uiState.calMode == null) uiState.calMode = "all"; // "all" | "academic" | "active-opp"
   if (uiState.calLayout == null) uiState.calLayout = isMobile ? "agenda" : "grid";
@@ -189,12 +112,7 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
       ? `在研 ${activeOpps.length} 项 · 已超上限 ${overHours}h`
       : `在研 ${activeOpps.length} 项 · 剩 ${remainHours}h`,
     usedHours > capHours ? "cinnabar" : "accent",
-    () => callbacks.switchTab("explorer", {
-      expStatus: "active",
-      expDir: "全部方向",
-      expQuery: "",
-      expandedOppId: null,
-    })
+    () => switchToExplorer(callbacks, "active", null)
   );
   addKpi(
     "待分诊机会",
@@ -203,12 +121,7 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
       ? (isMobile ? "15 秒一键采纳或去除" : "右栏 15 秒一键采纳或去除")
       : "收件箱已清空",
     inboxOpps.length ? "accent" : "pine",
-    () => callbacks.switchTab("explorer", {
-      expStatus: "inbox",
-      expDir: "全部方向",
-      expQuery: "",
-      expandedOppId: null,
-    })
+    () => switchToExplorer(callbacks, "inbox", null)
   );
   root.appendChild(kpiRow);
 
@@ -329,7 +242,13 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
   activeCard.appendChild(
     el("div", "sh-card-head", `<div class="sh-card-title">${ICONS.compass(15)}<span>进行中机会（${activeOpps.length}）</span></div>${activeBudgetTag}`)
   );
-  const activeOverWarn = getBudgetWarningText({ usedHours, capHours, isAdopt: false });
+  const activeOverWarn = getBudgetWarningText({
+    usedHours,
+    capHours,
+    isAdopt: false,
+    overCapText: ({ overNow, used, cap }) =>
+      `周工时已超上限 ${overNow}h（当前 ${used}h / 上限 ${cap}h），建议下调在研工时或暂缓部分项目。`,
+  });
   if (activeOverWarn) {
     activeCard.appendChild(
       el("div", "sh-alert-banner", `<span class="sh-alert-text">${alertSvg(14)}<span>${escapeHtml(activeOverWarn)}</span></span>`)
@@ -377,7 +296,7 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
         if (whIn.validity?.badInput) {
           errEl.textContent = "自定周工时须为 0 至 20 之间的数字";
           errEl.style.display = "";
-          if (typeof store._notify === "function") store._notify("自定周工时须为 0 至 20 之间的数字");
+          store._notify("自定周工时须为 0 至 20 之间的数字");
           return;
         }
         const raw = whIn.value.trim();
@@ -390,7 +309,7 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
         if (!Number.isFinite(num) || num < 0 || num > 20) {
           errEl.textContent = "自定周工时须在 0 至 20 小时之间";
           errEl.style.display = "";
-          if (typeof store._notify === "function") store._notify("自定周工时须在 0 至 20 小时之间");
+          store._notify("自定周工时须在 0 至 20 小时之间");
           return;
         }
         errEl.style.display = "none";
@@ -507,12 +426,7 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
   }
   const expBtn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", "完整机会库");
   expBtn.type = "button";
-  expBtn.addEventListener("click", () => callbacks.switchTab("explorer", {
-    expStatus: "inbox",
-    expDir: "全部方向",
-    expQuery: "",
-    expandedOppId: null,
-  }));
+  expBtn.addEventListener("click", () => switchToExplorer(callbacks, "inbox", null));
   tHeadRight.appendChild(expBtn);
   tHead.appendChild(tHeadRight);
   triageCard.appendChild(tHead);
@@ -530,12 +444,7 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
         `查看其余 ${inboxOpps.length - 3} 条待分诊机会 →`
       );
       moreBtn.type = "button";
-      moreBtn.addEventListener("click", () => callbacks.switchTab("explorer", {
-        expStatus: "inbox",
-        expDir: "全部方向",
-        expQuery: "",
-        expandedOppId: null,
-      }));
+      moreBtn.addEventListener("click", () => switchToExplorer(callbacks, "inbox", null));
       triageCard.appendChild(moreBtn);
     }
   }
