@@ -5,6 +5,8 @@ import { Notice } from "obsidian";
 import { ICONS } from "../icons.js";
 import { el, escapeHtml, isNarrow, OPP_STATUS_TABS } from "./shared.js";
 
+const PREF_FILE_PATH = "日报/data/preferences.json";
+
 const PRESET_MILESTONES = [
   "Python 基础语法入门",
   "C 语言基础入门",
@@ -15,6 +17,26 @@ const PRESET_MILESTONES = [
   "嵌入式 / 工程实践入门",
   "独立完成一次交叉竞赛交付",
 ];
+
+async function runPrefWrite(store, fn, { okNotice = "", failNotice = "" } = {}) {
+  let ok = false;
+  let threw = false;
+  try {
+    ok = Boolean(await fn());
+  } catch (_) {
+    ok = false;
+    threw = true;
+  }
+  if (ok) {
+    if (okNotice) new Notice(okNotice);
+    return true;
+  }
+  const readFailed = Boolean(store?.state?.readFailedPaths?.[PREF_FILE_PATH]);
+  if (threw || !readFailed) {
+    new Notice(failNotice || "保存失败，请检查配置文件", 4500);
+  }
+  return false;
+}
 
 export function renderProfileStudio(container, store, uiState) {
   const { state } = store;
@@ -87,13 +109,43 @@ export function renderProfileStudio(container, store, uiState) {
       const btns = el("div", "sh-btn-row");
       const okBtn = el("button", "sh-btn sh-btn-primary sh-btn-sm", `${ICONS.check(13)}<span>批准（下次日报写入主画像）</span>`);
       okBtn.type = "button";
-      okBtn.addEventListener("click", async () => {
-        await store.approveProposal(p);
-        new Notice("已批准提案，将于下次日报运行写入主画像");
-      });
       const noBtn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", "忽略此提案");
       noBtn.type = "button";
-      noBtn.addEventListener("click", () => store.dismissProposal(p.id));
+      let propInFlight = false;
+      const setPropBusy = (busy) => {
+        propInFlight = busy;
+        okBtn.disabled = busy;
+        noBtn.disabled = busy;
+      };
+      okBtn.addEventListener("click", async () => {
+        if (propInFlight) return;
+        setPropBusy(true);
+        try {
+          await runPrefWrite(
+            store,
+            () => store.approveProposal(p),
+            {
+              okNotice: "已批准提案，将于下次日报运行写入主画像",
+              failNotice: "批准提案失败，请检查配置文件",
+            }
+          );
+        } finally {
+          setPropBusy(false);
+        }
+      });
+      noBtn.addEventListener("click", async () => {
+        if (propInFlight) return;
+        setPropBusy(true);
+        try {
+          await runPrefWrite(
+            store,
+            () => store.dismissProposal(p.id),
+            { failNotice: "忽略提案失败，请检查配置文件" }
+          );
+        } finally {
+          setPropBusy(false);
+        }
+      });
       btns.appendChild(okBtn);
       btns.appendChild(noBtn);
       item.appendChild(btns);
@@ -165,7 +217,9 @@ export function renderProfileStudio(container, store, uiState) {
 
   const saveBaseBtn = el("button", "sh-btn sh-btn-primary sh-btn-sm sh-mt-sm", "保存预算与临时指令");
   saveBaseBtn.type = "button";
+  let baseInFlight = false;
   saveBaseBtn.addEventListener("click", async () => {
+    if (baseInFlight) return;
     const whRaw = whInput.value.trim();
     const costRaw = costInput.value.trim();
     const whVal = whRaw === "" ? NaN : Number(whRaw);
@@ -180,31 +234,46 @@ export function renderProfileStudio(container, store, uiState) {
       return;
     }
 
-    await store.savePreferences({
-      weekly_hours_cap: whVal,
-      max_cost_cny: costVal,
-      next_run_note: noteInput.value.trim(),
-    });
-    new Notice("已保存预算与下期临时指令（下次日报生效）");
+    baseInFlight = true;
+    saveBaseBtn.disabled = true;
+    try {
+      await runPrefWrite(
+        store,
+        () => store.savePreferences({
+          weekly_hours_cap: whVal,
+          max_cost_cny: costVal,
+          next_run_note: noteInput.value.trim(),
+        }),
+        {
+          okNotice: "已保存预算与下期临时指令（下次日报生效）",
+          failNotice: "保存预算与临时指令失败，请检查配置文件",
+        }
+      );
+    } finally {
+      baseInFlight = false;
+      saveBaseBtn.disabled = false;
+    }
   });
   ctrlBody.appendChild(saveBaseBtn);
 
   // 屏蔽词标签云
   ctrlBody.appendChild(renderTagEditor(
     "显式屏蔽词（命中即硬拦截，如：线下、需组队、长周期）",
-    prefs.blocked_keywords || [],
+    store,
+    "blocked_keywords",
     "cinnabar",
     "输入新屏蔽词回车或点击添加…",
-    (nextTags) => store.savePreferences({ blocked_keywords: nextTags })
+    "保存屏蔽词失败，请检查配置文件"
   ));
 
   // 加权方向标签云
   ctrlBody.appendChild(renderTagEditor(
     "偏好加权标签（Scout 优先倾斜）",
-    prefs.boost_tags || [],
+    store,
+    "boost_tags",
     "pine",
     "输入加权偏好，如：纯线上、单人可报…",
-    (nextTags) => store.savePreferences({ boost_tags: nextTags })
+    "保存加权标签失败，请检查配置文件"
   ));
 
   // 技能成长里程碑打卡
@@ -212,16 +281,36 @@ export function renderProfileStudio(container, store, uiState) {
   msBox.appendChild(el("div", "sh-field-label", "技能成长里程碑（仅勾选你真实掌握的项，不再误判零基础）"));
   const msWrap = el("div", "sh-badge-row");
   const curMs = new Set(prefs.skill_milestones || []);
+  const msButtons = [];
+  let milestoneInFlight = false;
+  const setMsBusy = (busy) => {
+    milestoneInFlight = busy;
+    for (const btn of msButtons) btn.disabled = busy;
+  };
   for (const m of PRESET_MILESTONES) {
     const active = curMs.has(m);
     const b = el("button", `sh-chip-btn ${active ? "is-active" : ""}`, `${active ? "✓ " : ""}${escapeHtml(m)}`);
     b.type = "button";
-    b.addEventListener("click", () => {
-      const next = new Set(prefs.skill_milestones || []);
+    b.addEventListener("click", async () => {
+      if (milestoneInFlight) return;
+      const latest = Array.isArray(store.state.preferences?.skill_milestones)
+        ? store.state.preferences.skill_milestones
+        : [];
+      const next = new Set(latest);
       if (next.has(m)) next.delete(m);
       else next.add(m);
-      store.savePreferences({ skill_milestones: Array.from(next) });
+      setMsBusy(true);
+      try {
+        await runPrefWrite(
+          store,
+          () => store.savePreferences({ skill_milestones: Array.from(next) }),
+          { failNotice: "保存技能里程碑失败，请检查配置文件" }
+        );
+      } finally {
+        setMsBusy(false);
+      }
     });
+    msButtons.push(b);
     msWrap.appendChild(b);
   }
   msBox.appendChild(msWrap);
@@ -285,30 +374,69 @@ export function renderProfileStudio(container, store, uiState) {
   container.appendChild(root);
 }
 
-function renderTagEditor(title, tags, tone, placeholder, onSave) {
+function renderTagEditor(title, store, prefKey, tone, placeholder, failNotice) {
+  const getTags = () => (Array.isArray(store.state.preferences?.[prefKey]) ? store.state.preferences[prefKey] : []);
+  const tags = getTags();
+
   const block = el("div", "sh-tag-block");
   block.appendChild(el("div", "sh-field-label", escapeHtml(title)));
   const row = el("div", "sh-badge-row");
+
+  let inFlight = false;
+  const delButtons = [];
+  const inp = document.createElement("input");
+  const btn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", "添加");
+  const setBusy = (busy) => {
+    inFlight = busy;
+    inp.disabled = busy;
+    btn.disabled = busy;
+    for (const db of delButtons) db.disabled = busy;
+  };
+
   for (const t of tags) {
     const pill = el("span", `sh-pill sh-pill-${tone} sh-pill-rem`, `${escapeHtml(t)} <button type="button" class="sh-x-btn" aria-label="删除">×</button>`);
-    pill.querySelector("button").addEventListener("click", () => {
-      onSave(tags.filter(x => x !== t));
+    const delBtn = pill.querySelector("button");
+    delBtn.addEventListener("click", async () => {
+      if (inFlight) return;
+      const latest = getTags();
+      const nextTags = latest.filter(x => x !== t);
+      setBusy(true);
+      try {
+        await runPrefWrite(
+          store,
+          () => store.savePreferences({ [prefKey]: nextTags }),
+          { failNotice }
+        );
+      } finally {
+        setBusy(false);
+      }
     });
+    delButtons.push(delBtn);
     row.appendChild(pill);
   }
   if (!tags.length) row.appendChild(el("span", "sh-muted-tag", "暂无"));
   block.appendChild(row);
 
   const addRow = el("div", "sh-meta-edit sh-mt-xs");
-  const inp = document.createElement("input");
   inp.type = "text";
   inp.className = "sh-input sh-flex-1";
   inp.placeholder = placeholder;
-  const addFn = () => {
+  const addFn = async () => {
+    if (inFlight) return;
     const v = inp.value.trim();
-    if (!v || tags.includes(v)) return;
-    inp.value = "";
-    onSave([...tags, v]);
+    const latest = getTags();
+    if (!v || latest.includes(v)) return;
+    setBusy(true);
+    try {
+      const ok = await runPrefWrite(
+        store,
+        () => store.savePreferences({ [prefKey]: [...latest, v] }),
+        { failNotice }
+      );
+      if (ok) inp.value = "";
+    } finally {
+      setBusy(false);
+    }
   };
   inp.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
@@ -316,7 +444,6 @@ function renderTagEditor(title, tags, tone, placeholder, onSave) {
       addFn();
     }
   });
-  const btn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", "添加");
   btn.type = "button";
   btn.addEventListener("click", addFn);
   addRow.appendChild(inp);
