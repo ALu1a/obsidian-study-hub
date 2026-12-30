@@ -286,6 +286,7 @@ function renderMockTimerBar(store, uiState, callbacks) {
   const finishBtn = el("button", "sh-btn sh-btn-pine sh-btn-sm", "交卷记录");
   finishBtn.type = "button";
   finishBtn.addEventListener("click", async () => {
+    if (finishBtn.disabled) return;
     const raw = scoreInput.value.trim();
     let val = null;
     if (raw !== "") {
@@ -295,10 +296,26 @@ function renderMockTimerBar(store, uiState, callbacks) {
         return;
       }
     }
+    finishBtn.disabled = true;
     const finalElapsed = getMockElapsedSec(mt);
+    let ok = false;
+    try {
+      ok = await store.recordMockRun(mt.course, finalElapsed, val, mt.fullScore);
+    } catch (_) {
+      new Notice("保存模考记录失败，请稍后重试", 5000);
+      ok = false;
+    }
+    if (!ok) {
+      finishBtn.disabled = false;
+      return;
+    }
     uiState.mockConfirmCancel = false;
-    await store.clearMockTimer();
-    await store.recordMockRun(mt.course, finalElapsed, val, mt.fullScore);
+    try {
+      await store.clearMockTimer();
+    } catch (_) {
+      new Notice("记录已保存，但清除模考计时器失败，请稍后重试", 5000);
+      finishBtn.disabled = false;
+    }
   });
   ctrls.appendChild(finishBtn);
 
@@ -518,11 +535,24 @@ function renderQuizRunner(root, store, uiState, callbacks, obsidianApi) {
     const rate = async (st) => {
       if (qz.ratingPending) return;
       qz.ratingPending = true;
-      for (const btn of [b1, b2, b3, prevBtn, nextBtn]) {
+      const buttons = [b1, b2, b3, prevBtn, nextBtn];
+      for (const btn of buttons) {
         btn.disabled = true;
       }
+      let ok = false;
       try {
-        await store.markQuestionState(cur.id, st, { silent: true });
+        try {
+          ok = await store.markQuestionState(cur.id, st, { silent: true });
+        } catch (_) {
+          new Notice("保存刷题进度失败，请稍后重试", 5000);
+          ok = false;
+        }
+        if (!ok) {
+          for (const btn of buttons) {
+            btn.disabled = false;
+          }
+          return;
+        }
         const nextDeck = buildFilteredDeck(qz, store.state.studyProgress.questions || {});
         if (!nextDeck.length) {
           qz.index = 0;
@@ -531,7 +561,7 @@ function renderQuizRunner(root, store, uiState, callbacks, obsidianApi) {
           if (stillPos !== -1) {
             qz.index = (stillPos + 1) % nextDeck.length;
           } else {
-            qz.index = Math.min(qz.index, nextDeck.length - 1);
+            qz.index = qz.index >= nextDeck.length ? 0 : qz.index;
           }
         }
         qz.revealed = false;
