@@ -3,26 +3,7 @@
 
 import { ICONS } from "../icons.js";
 import { diffDays, isSafeExternalUrl } from "../core.js";
-
-function el(tag, cls = "", html = "") {
-  const node = document.createElement(tag);
-  if (cls) node.className = cls;
-  if (html) node.innerHTML = html;
-  return node;
-}
-
-function escapeHtml(s) {
-  return String(s || "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
-
-function isNarrow(uiState) {
-  const w = uiState?.shellWidth || window.innerWidth;
-  return document.body.classList.contains("is-phone") || w <= 768;
-}
+import { el, escapeHtml } from "./shared.js";
 
 function resolveRelativeHomeworkPath(href) {
   const raw = String(href || "").trim().replace(/^\.\//, "");
@@ -86,8 +67,8 @@ export function renderHomeworkBoard(container, store, uiState, callbacks) {
   const { state } = store;
   const today = state.today;
   const hw = state.homeworks;
-  const todoAll = hw.todo || [];
-  const doneAll = hw.done || [];
+  const todoAll = hw.todo;
+  const doneAll = hw.done;
   const activeTodo = todoAll.filter(x => !x.completed);
   const misplaced = todoAll.filter(x => x.misplaced);
   const totalCount = activeTodo.length + doneAll.length + misplaced.length;
@@ -196,8 +177,6 @@ export function renderHomeworkBoard(container, store, uiState, callbacks) {
   }
   list.sort((a, b) => (a.due || "9999").localeCompare(b.due || "9999"));
 
-  const narrow = isNarrow(uiState);
-
   if (!list.length) {
     root.appendChild(el("div", "sh-card sh-empty", "当前筛选下暂无待完成作业！"));
   } else if (uiState.hwFilter === "by-course") {
@@ -209,13 +188,13 @@ export function renderHomeworkBoard(container, store, uiState, callbacks) {
     for (const [course, items] of groups.entries()) {
       const sec = el("section", "sh-card");
       sec.appendChild(el("div", "sh-card-head", `<div class="sh-card-title">${escapeHtml(course)}</div><span class="sh-pill sh-pill-ochre">${items.length} 项</span>`));
-      for (const it of items) sec.appendChild(renderHwItem(it, today, store, narrow));
+      for (const it of items) sec.appendChild(renderHwItem(it, today, store));
       root.appendChild(sec);
     }
   } else {
     const sec = el("section", "sh-card");
     sec.appendChild(el("div", "sh-card-head", `<div class="sh-card-title">${ICONS.checkSquare(15)}<span>待完成清单（勾选即自动归档至已完成）</span></div>`));
-    for (const it of list) sec.appendChild(renderHwItem(it, today, store, narrow));
+    for (const it of list) sec.appendChild(renderHwItem(it, today, store));
     root.appendChild(sec);
   }
 
@@ -279,14 +258,13 @@ export function renderHomeworkBoard(container, store, uiState, callbacks) {
   container.appendChild(root);
 }
 
-function renderHwItem(hw, today, store, _narrow) {
+function renderHwItem(hw, today, store) {
   const left = hw.due ? diffDays(hw.due, today) : null;
   const row = el("div", "sh-hw-row");
 
   const cb = document.createElement("input");
   cb.type = "checkbox";
   cb.className = "sh-checkbox";
-  cb.checked = false;
   cb.addEventListener("change", async () => {
     const ok = await store.toggleHomework(hw, true);
     if (!ok) cb.checked = !!hw.completed;
@@ -317,7 +295,6 @@ function renderHwItem(hw, today, store, _narrow) {
   info.appendChild(badges);
   row.appendChild(info);
 
-  // 桌面与移动端均支持行内改期与清空日期
   const dateWrap = el("div", "sh-hw-date-wrap");
   const dateInput = document.createElement("input");
   dateInput.type = "date";
@@ -365,15 +342,10 @@ function renderQuickAddForm(store, uiState, callbacks) {
 
   for (const field of ["course", "title", "due", "note", "linkPath"]) {
     const inp = form.querySelector(`[name="${field}"]`);
-    if (inp) {
-      inp.value = draft[field] || "";
-      inp.addEventListener("input", () => {
-        draft[field] = inp.value;
-      });
-      inp.addEventListener("change", () => {
-        draft[field] = inp.value;
-      });
-    }
+    inp.value = draft[field] || "";
+    inp.addEventListener("input", () => {
+      draft[field] = inp.value;
+    });
   }
 
   const btns = el("div", "sh-btn-row");

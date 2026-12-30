@@ -4,21 +4,7 @@
 import { Notice } from "obsidian";
 import { ICONS } from "../icons.js";
 import { diffDays, getMockElapsedSec } from "../core.js";
-
-function el(tag, cls = "", html = "") {
-  const node = document.createElement(tag);
-  if (cls) node.className = cls;
-  if (html) node.innerHTML = html;
-  return node;
-}
-
-function escapeHtml(s) {
-  return String(s || "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
+import { el, escapeHtml, matchFilter, getCourseDeckCount } from "./shared.js";
 
 function formatClock(totalSec) {
   const s = Math.max(0, Math.floor(totalSec));
@@ -37,33 +23,6 @@ function unloadQuizComponent(uiState) {
     }
     uiState._quizRenderChild = null;
   }
-}
-
-function matchFilter(q, filter, progressMap) {
-  if (filter === "must") return q.priority === "must";
-  if (filter === "high") return q.priority === "must" || q.priority === "high";
-  if (filter === "wrong") {
-    const st = progressMap[q.id]?.state;
-    return st === "wrong" || st === "fuzzy";
-  }
-  if (filter === "must-or-wrong") {
-    const st = progressMap[q.id]?.state;
-    return q.priority === "must" || st === "wrong" || st === "fuzzy";
-  }
-  return true;
-}
-
-function getCourseDeckCount(store, course, filter) {
-  const cached = course.questionBankPath && store.questionCache?.get(course.questionBankPath)?.questions;
-  if (!cached) {
-    const qs = course.qStats || {};
-    if (filter === "must") return qs.must || 0;
-    if (filter === "wrong") return (qs.wrong || 0) + (qs.fuzzy || 0);
-    if (filter === "must-or-wrong") return Math.min(qs.total || 0, (qs.must || 0) + (qs.wrong || 0) + (qs.fuzzy || 0));
-    return qs.total || 0;
-  }
-  const progressMap = store.state.studyProgress?.questions || {};
-  return cached.filter(q => matchFilter(q, filter, progressMap)).length;
 }
 
 function buildFilteredDeck(qz, progressMap) {
@@ -93,19 +52,14 @@ async function launchMockExam(c, store, uiState, callbacks) {
     running: true,
     alertedZero: false,
   };
-  if (typeof store.setMockTimer === "function") {
-    await store.setMockTimer(nextTimer);
-  } else {
-    store.state.mockTimer = nextTimer;
-    store.emit();
-  }
+  await store.setMockTimer(nextTimer);
   uiState.mockOverwriteCourse = null;
   uiState.mockConfirmCancel = false;
   store.openFile(c.mockExamPath, { newTab: true });
   callbacks.rerender();
 }
 
-export function renderReviewDeck(container, store, uiState, callbacks, obsidianApi, component) {
+export function renderReviewDeck(container, store, uiState, callbacks, obsidianApi) {
   unloadQuizComponent(uiState);
   const { state } = store;
   const today = state.today;
@@ -113,7 +67,7 @@ export function renderReviewDeck(container, store, uiState, callbacks, obsidianA
 
   // 如果处于极速刷题模式，直接渲染专注刷题界面
   if (uiState.quiz && uiState.quiz.active) {
-    renderQuizRunner(root, store, uiState, callbacks, obsidianApi, component);
+    renderQuizRunner(root, store, uiState, callbacks, obsidianApi);
     container.appendChild(root);
     return;
   }
@@ -313,21 +267,9 @@ function renderMockTimerBar(store, uiState, callbacks) {
   pauseBtn.addEventListener("click", async () => {
     const curElapsed = getMockElapsedSec(mt);
     if (mt.running) {
-      if (typeof store.updateMockTimer === "function") {
-        await store.updateMockTimer({ pausedElapsed: curElapsed, running: false });
-      } else {
-        mt.pausedElapsed = curElapsed;
-        mt.running = false;
-        callbacks.rerender();
-      }
+      await store.updateMockTimer({ pausedElapsed: curElapsed, running: false });
     } else {
-      if (typeof store.updateMockTimer === "function") {
-        await store.updateMockTimer({ startedAt: Date.now(), running: true });
-      } else {
-        mt.startedAt = Date.now();
-        mt.running = true;
-        callbacks.rerender();
-      }
+      await store.updateMockTimer({ startedAt: Date.now(), running: true });
     }
   });
   ctrls.appendChild(pauseBtn);
@@ -355,11 +297,7 @@ function renderMockTimerBar(store, uiState, callbacks) {
     }
     const finalElapsed = getMockElapsedSec(mt);
     uiState.mockConfirmCancel = false;
-    if (typeof store.clearMockTimer === "function") {
-      await store.clearMockTimer();
-    } else {
-      mt.active = false;
-    }
+    await store.clearMockTimer();
     await store.recordMockRun(mt.course, finalElapsed, val, mt.fullScore);
   });
   ctrls.appendChild(finishBtn);
@@ -382,12 +320,7 @@ function renderMockTimerBar(store, uiState, callbacks) {
     yesDiscard.type = "button";
     yesDiscard.addEventListener("click", async () => {
       uiState.mockConfirmCancel = false;
-      if (typeof store.clearMockTimer === "function") {
-        await store.clearMockTimer();
-      } else {
-        mt.active = false;
-        callbacks.rerender();
-      }
+      await store.clearMockTimer();
     });
     const keepGoing = el("button", "sh-btn sh-btn-ghost sh-btn-sm", "继续计时");
     keepGoing.type = "button";
@@ -404,7 +337,7 @@ function renderMockTimerBar(store, uiState, callbacks) {
   return bar;
 }
 
-function renderQuizRunner(root, store, uiState, callbacks, obsidianApi, component) {
+function renderQuizRunner(root, store, uiState, callbacks, obsidianApi) {
   const qz = uiState.quiz;
 
   // 刷题中若原题库更新，自动同步刷新 qz.allQuestions 并对齐当前题 ID
@@ -524,12 +457,9 @@ function renderQuizRunner(root, store, uiState, callbacks, obsidianApi, componen
   }
 
   // 每轮专用子 Component，保证重绘/退出时安全卸载 MarkdownRenderer 子组件防内存泄漏
-  const Comp = obsidianApi?.Component;
-  const renderComp = Comp ? new Comp() : component;
-  if (Comp && renderComp !== component) {
-    renderComp.load();
-    uiState._quizRenderChild = renderComp;
-  }
+  const renderComp = new obsidianApi.Component();
+  renderComp.load();
+  uiState._quizRenderChild = renderComp;
 
   const qCard = el("article", "sh-card sh-quiz-card");
   const curState = progressMap[cur.id]?.state || "unseen";
@@ -563,7 +493,7 @@ function renderQuizRunner(root, store, uiState, callbacks, obsidianApi, componen
   }
   root.appendChild(qCard);
 
-  // 底部操作栏（P0-6：ratingPending 防重入锁 + silent 写入 + 先算 nextDeck 再定 index 并单次重绘）
+  // 底部操作栏（ratingPending 防重入锁 + silent 写入 + 先算 nextDeck 再定 index 并单次重绘）
   const dock = el("div", "sh-quiz-dock");
   const prevBtn = el("button", "sh-btn sh-btn-ghost sh-btn-lg", "上一题");
   prevBtn.type = "button";

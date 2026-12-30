@@ -3,6 +3,7 @@
 
 import { Notice } from "obsidian";
 import { ICONS } from "../icons.js";
+import { el, escapeHtml, isNarrow, OPP_STATUS_TABS } from "./shared.js";
 
 const PRESET_MILESTONES = [
   "Python 基础语法入门",
@@ -15,36 +16,7 @@ const PRESET_MILESTONES = [
   "独立完成一次交叉竞赛交付",
 ];
 
-const STATUS_LABELS = [
-  ["inbox", "待分诊"],
-  ["active", "进行中"],
-  ["saved", "收藏"],
-  ["completed", "已完成"],
-  ["dismissed", "已屏蔽"],
-  ["expired", "已过期"],
-];
-
-function el(tag, cls = "", html = "") {
-  const node = document.createElement(tag);
-  if (cls) node.className = cls;
-  if (html) node.innerHTML = html;
-  return node;
-}
-
-function escapeHtml(s) {
-  return String(s || "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
-
-function isNarrow(uiState) {
-  const w = uiState?.shellWidth || window.innerWidth;
-  return document.body.classList.contains("is-phone") || w <= 768;
-}
-
-export function renderProfileStudio(container, store, uiState, _callbacks) {
+export function renderProfileStudio(container, store, uiState) {
   const { state } = store;
   const prefs = state.preferences || {};
   const snap = state.profileSnapshot;
@@ -259,7 +231,7 @@ export function renderProfileStudio(container, store, uiState, _callbacks) {
   root.appendChild(ctrlWrap);
 
   // 4. 行为洞察（实时聚合 opportunities 6 态与去除原因）与演进日志
-  const statusCounts = { inbox: 0, active: 0, saved: 0, completed: 0, dismissed: 0, expired: 0 };
+  const statusCounts = Object.fromEntries(OPP_STATUS_TABS.map(([k]) => [k, 0]));
   const reasonMap = new Map();
   for (const o of opps) {
     if (statusCounts[o.status] != null) statusCounts[o.status]++;
@@ -280,7 +252,7 @@ export function renderProfileStudio(container, store, uiState, _callbacks) {
   }
   logCard.appendChild(logHead);
 
-  const statusSummary = STATUS_LABELS.map(([k, lbl]) => `${lbl} ${statusCounts[k]}`).join(" · ");
+  const statusSummary = OPP_STATUS_TABS.map(([k, lbl]) => `${lbl} ${statusCounts[k]}`).join(" · ");
   logCard.appendChild(
     el("div", "sh-opp-desc", `<strong>实时机会库分布（共 ${opps.length} 项）：</strong>${escapeHtml(statusSummary)}`)
   );

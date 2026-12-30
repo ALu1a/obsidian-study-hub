@@ -3,86 +3,18 @@
 
 import { ICONS } from "../icons.js";
 import { DISMISS_REASONS, isSafeExternalUrl, isOppDeadlineExpired } from "../core.js";
-
-const STATUS_TABS = [
-  ["inbox", "待分诊"],
-  ["active", "进行中"],
-  ["saved", "收藏"],
-  ["completed", "已完成"],
-  ["dismissed", "已屏蔽"],
-  ["expired", "已过期"],
-];
+import {
+  el,
+  escapeHtml,
+  alertSvg,
+  round1,
+  getOppDefaultWeeklyHoursUpper,
+  getOppEffectiveWeeklyHours,
+  getBudgetWarningText,
+  OPP_STATUS_TABS,
+} from "./shared.js";
 
 const DIRECTIONS = ["全部方向", "竞赛奖项", "微项目", "学习资助"];
-
-function el(tag, cls = "", html = "") {
-  const node = document.createElement(tag);
-  if (cls) node.className = cls;
-  if (html) node.innerHTML = html;
-  return node;
-}
-
-function escapeHtml(s) {
-  return String(s || "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
-
-function alertSvg(size = 14) {
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`;
-}
-
-function round1(n) {
-  return Math.round(n * 10) / 10;
-}
-
-function getOppDefaultWeeklyHoursUpper(opp) {
-  if (Array.isArray(opp?.weekly_hours)) {
-    const hi = typeof opp.weekly_hours[1] === "number" ? opp.weekly_hours[1] : opp.weekly_hours[0];
-    if (typeof hi === "number" && Number.isFinite(hi) && hi >= 0) return hi;
-  } else if (typeof opp?.weekly_hours === "number" && Number.isFinite(opp.weekly_hours) && opp.weekly_hours >= 0) {
-    return opp.weekly_hours;
-  }
-  return 0;
-}
-
-function getOppEffectiveWeeklyHours(opp) {
-  const custom = opp?.user?.custom_weekly_hours;
-  if (typeof custom === "number" && Number.isFinite(custom) && custom >= 0) {
-    return custom;
-  }
-  return getOppDefaultWeeklyHoursUpper(opp);
-}
-
-function getBudgetWarningText({ usedHours, capHours, oppHours = 0, isAdopt = false }) {
-  const used = round1(usedHours);
-  const cap = round1(capHours);
-  const add = round1(oppHours);
-  const projected = round1(used + add);
-  const overNow = round1(used - cap);
-  const overProj = round1(projected - cap);
-  const remain = Math.max(0, round1(cap - used));
-
-  if (!isAdopt) {
-    if (used > cap) {
-      return `当前在研周工时已超上限 ${overNow}h（${used}h / 上限 ${cap}h），建议在「进行中」条目调整自定周工时或退回收藏。`;
-    }
-    return null;
-  }
-
-  if (used > cap) {
-    return `在研工时已超上限（当前 ${used}/${cap}h，剩余 0h），再采纳预计达 ${projected}h/周。`;
-  }
-  if (used >= cap && add > 0) {
-    return `本周剩余工时已用尽（${used}/${cap}h），再采纳预计达 ${projected}h/周（超上限 ${overProj}h）。`;
-  }
-  if (projected > cap) {
-    return `采纳后预计 ${projected}h/周，将超上限 ${overProj}h（当前 ${used}/${cap}h，仅剩 ${remain}h）。`;
-  }
-  return null;
-}
 
 function getExpiredReason(opp, today) {
   if (opp.user?.expired_reason) return opp.user.expired_reason;
@@ -100,10 +32,10 @@ function getExpiredReason(opp, today) {
 
 function getReportModeBadge(r) {
   const mode = String(r.runMode || "").toLowerCase();
-  if (r.isTrial || mode === "trial" || /trial|试运行/i.test(r.name)) {
+  if (mode === "trial" || /trial|试运行/i.test(r.name)) {
     return { label: "试运行", tone: "ochre" };
   }
-  if (r.isAttempt || mode === "attempt" || /attempt|重跑/i.test(r.name)) {
+  if (mode === "attempt" || /attempt|重跑/i.test(r.name)) {
     return { label: "重跑", tone: "indigo" };
   }
   return null;
@@ -123,7 +55,7 @@ export function renderOpportunityExplorer(container, store, uiState, callbacks) 
   if (uiState.expQuery == null) uiState.expQuery = "";
 
   const counts = {};
-  for (const [k] of STATUS_TABS) counts[k] = 0;
+  for (const [k] of OPP_STATUS_TABS) counts[k] = 0;
   for (const o of opps) {
     if (counts[o.status] != null) counts[o.status]++;
   }
@@ -154,7 +86,13 @@ export function renderOpportunityExplorer(container, store, uiState, callbacks) 
   head.appendChild(right);
   root.appendChild(head);
 
-  const overBudgetMsg = getBudgetWarningText({ usedHours, capHours, isAdopt: false });
+  const overBudgetMsg = getBudgetWarningText({
+    usedHours,
+    capHours,
+    isAdopt: false,
+    overCapText: ({ overNow, used, cap }) =>
+      `当前在研周工时已超上限 ${overNow}h（${used}h / 上限 ${cap}h），建议在「进行中」条目调整自定周工时或退回收藏。`,
+  });
   if (overBudgetMsg) {
     root.appendChild(
       el("div", "sh-alert-banner", `<span class="sh-alert-text">${alertSvg(14)}<span>${escapeHtml(overBudgetMsg)}</span></span>`)
@@ -163,8 +101,7 @@ export function renderOpportunityExplorer(container, store, uiState, callbacks) 
 
   // 6 态 Tab 条（移动端支持横滑）
   const tabBar = el("div", "sh-subtabs");
-  const countEls = new Map();
-  for (const [k, label] of STATUS_TABS) {
+  for (const [k, label] of OPP_STATUS_TABS) {
     const b = el("button", `sh-subtab ${uiState.expStatus === k ? "is-active" : ""}`);
     b.type = "button";
     const lblSpan = document.createElement("span");
@@ -174,7 +111,6 @@ export function renderOpportunityExplorer(container, store, uiState, callbacks) 
     cntSpan.textContent = String(counts[k]);
     b.appendChild(lblSpan);
     b.appendChild(cntSpan);
-    countEls.set(k, cntSpan);
     b.addEventListener("click", () => {
       uiState.expStatus = k;
       callbacks.rerender();
@@ -286,7 +222,7 @@ export function renderOpportunityExplorer(container, store, uiState, callbacks) 
   container.appendChild(root);
 }
 
-function renderOppCard(opp, today, store, uiState, rerenderList, budgetCtx = {}) {
+function renderOppCard(opp, today, store, uiState, rerenderList, budgetCtx) {
   const expanded = uiState.expandedOppId === opp.id;
   const user = opp.user || {};
   const hasCustomWh = typeof user.custom_weekly_hours === "number" && user.custom_weekly_hours >= 0;
@@ -296,8 +232,8 @@ function renderOppCard(opp, today, store, uiState, rerenderList, budgetCtx = {})
   const cost = typeof opp.max_cny === "number" ? `≤${opp.max_cny}元` : "费用待核";
   const unretiredExpired = (opp.status === "inbox" || opp.status === "saved") && isOppDeadlineExpired(opp, today);
 
-  const usedHours = Number(budgetCtx.usedHours ?? store.getActiveWeeklyHours());
-  const capHours = Number(budgetCtx.capHours ?? store.state.preferences?.weekly_hours_cap ?? 6);
+  const usedHours = Number(budgetCtx.usedHours);
+  const capHours = Number(budgetCtx.capHours);
   const oppWh = getOppEffectiveWeeklyHours(opp);
   const canAdoptStatus = opp.status === "inbox" || opp.status === "saved";
   const adoptBudgetWarn = canAdoptStatus
@@ -453,7 +389,7 @@ function renderOppCard(opp, today, store, uiState, rerenderList, budgetCtx = {})
       if (whIn.validity?.badInput) {
         errEl.textContent = "自定周工时须为 0 至 20 之间的数字";
         errEl.style.display = "";
-        if (typeof store._notify === "function") store._notify("自定周工时须为 0 至 20 之间的数字");
+        store._notify("自定周工时须为 0 至 20 之间的数字");
         return;
       }
       const rawWh = whIn.value.trim();
@@ -463,7 +399,7 @@ function renderOppCard(opp, today, store, uiState, rerenderList, budgetCtx = {})
         if (!Number.isFinite(num) || num < 0 || num > 20) {
           errEl.textContent = "自定周工时须在 0 至 20 小时之间";
           errEl.style.display = "";
-          if (typeof store._notify === "function") store._notify("自定周工时须在 0 至 20 小时之间");
+          store._notify("自定周工时须在 0 至 20 小时之间");
           return;
         }
         customHours = round1(num);
