@@ -12,10 +12,6 @@
   --ep-font-serif: var(--paper-font-serif);
   --ep-font-sans: var(--paper-font-sans);
   --ep-font-mono: var(--paper-font-mono);
-  --ep-r-xs: var(--paper-r-xs);
-  --ep-r-sm: var(--paper-r-sm);
-  --ep-r-md: var(--paper-r-md);
-  --ep-r-lg: var(--paper-r-lg);
 }
 
 body.theme-light,
@@ -236,7 +232,6 @@ body.theme-dark,
   --ep-ink: var(--paper-ink);
   --ep-ink-2: var(--paper-ink-2);
   --ep-ink-muted: var(--paper-ink-muted);
-  --ep-ink-faint: var(--paper-ink-faint);
   --ep-accent: var(--paper-accent);
   --ep-accent-ink: var(--paper-accent-ink);
   --ep-accent-hover: var(--paper-accent-hover);
@@ -254,7 +249,6 @@ body.theme-dark,
   --ep-cinnabar-border: var(--paper-cinnabar-border);
   --ep-indigo: var(--paper-indigo);
   --ep-indigo-bg: var(--paper-indigo-bg);
-  --ep-indigo-bg-hover: var(--paper-indigo-bg-hover);
   --ep-indigo-border: var(--paper-indigo-border);
   --ep-ochre: var(--paper-ochre);
   --ep-ochre-bg: var(--paper-ochre-bg);
@@ -264,7 +258,6 @@ body.theme-dark,
   --ep-pine-bg: var(--paper-pine-bg);
   --ep-pine-bg-hover: var(--paper-pine-bg-hover);
   --ep-pine-border: var(--paper-pine-border);
-  --ep-shadow-subtle: var(--paper-shadow-subtle);
   --ep-shadow-float: var(--paper-shadow-float);
 }
 

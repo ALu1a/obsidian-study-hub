@@ -3,7 +3,6 @@
   --dur-press: 130ms;
   --dur-micro: 160ms;
   --dur-ui: 220ms;
-  --dur-exit: 160ms;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out-soft: cubic-bezier(0.65, 0, 0.35, 1);
 
@@ -177,7 +176,6 @@ body.minimal-focus-mode.show-view-header .mod-root .workspace-leaf :is(.view-hea
     --dur-press: 120ms;
     --dur-micro: 120ms;
     --dur-ui: 140ms;
-    --dur-exit: 120ms;
     --anim-duration-fast: 120ms;
     --anim-duration-moderate: 140ms;
     --anim-duration-slow: 150ms;
