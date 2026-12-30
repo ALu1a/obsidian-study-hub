@@ -1,10 +1,9 @@
 /* ==========================================================================
- * Study Hub（学业与机会指挥台）样式表 v1.1.0
- * 配套 snippets/01-paper-tokens.css 暖纸出版色盘（--paper-* 定义 + --ep-* 别名），并自带浅/深色跨端兜底变量
+ * Study Hub（学业与机会指挥台）样式表
  * 彻底复位 Obsidian / Minimal 全局 button/input 劫持，桌面+移动端出版级排版
  * ========================================================================== */
 
-/* 1. 插件激活时隐藏静态零白屏兜底 Callout（sh-fallback） */
+/* 1. 插件激活时隐藏静态零白屏兜底 */
 body.sh-plugin-active .callout[data-callout="sh-fallback"] {
   display: none !important;
 }
@@ -236,7 +235,6 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
 }
 
 /* 4. 顶部导航栏（留足焦点环安全边距 + 溢出渐变提示） */
-/* 横向溢出渐变与隐藏滚动条，由 .sh-tabs 与 .sh-subtabs 共用 */
 .sh-tabs,
 .sh-subtabs {
   scrollbar-width: none;

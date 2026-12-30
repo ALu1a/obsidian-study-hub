@@ -8,7 +8,7 @@
   --paper-r-md: 8px;
   --paper-r-lg: 12px;
 
-  /* Compatibility aliases consumed by study-hub/styles.css: font families only here; color, border and shadow aliases are declared in the .theme-light/.theme-dark block below */
+  /* Compatibility aliases consumed by study-hub/styles.css */
   --ep-font-serif: var(--paper-font-serif);
   --ep-font-sans: var(--paper-font-sans);
   --ep-font-mono: var(--paper-font-mono);
