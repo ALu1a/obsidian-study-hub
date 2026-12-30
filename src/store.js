@@ -41,6 +41,20 @@ const DEFAULT_PREFS = {
   dismissed_proposals: [],
 };
 
+function createEmptyProgress() {
+  return { schema_version: 1, questions: {}, mockRuns: [] };
+}
+
+function normalizeStudyProgress(data) {
+  const base = data && typeof data === "object" ? data : {};
+  const questions =
+    base.questions && typeof base.questions === "object" && !Array.isArray(base.questions)
+      ? { ...base.questions }
+      : {};
+  const mockRuns = Array.isArray(base.mockRuns) ? [...base.mockRuns] : [];
+  return { schema_version: 1, ...base, questions, mockRuns };
+}
+
 function undoTidyInMd(markdown, movedItems) {
   if (!Array.isArray(movedItems) || !movedItems.length) return { changed: false, content: markdown };
   const meta = detectEolAndBom(markdown);
@@ -132,8 +146,8 @@ export class StudyHubStore {
       loaded: false,
       today: todayYMD(),
       courses: [],
-      studyProgress: { schema_version: 1, questions: {}, mockRuns: [] },
-      homeworks: { todo: [], done: [], all: [] },
+      studyProgress: createEmptyProgress(),
+      homeworks: { todo: [], done: [] },
       hwLoadError: false,
       opportunities: [],
       preferences: { ...DEFAULT_PREFS },
@@ -141,7 +155,7 @@ export class StudyHubStore {
       insights: null,
       reports: [],
       archivedReports: [],
-      undoEntry: null, // { label, undoFn, expiresAt }
+      undoEntry: null, // { label, undoFn }
       clozeMode: false,
       mockTimer: { active: false },
       readFailedPaths: {},
@@ -151,14 +165,6 @@ export class StudyHubStore {
   }
 
   _notify(message, timeout = 4500) {
-    if (this.persistence && typeof this.persistence.notify === "function") {
-      this.persistence.notify(message, timeout);
-      return;
-    }
-    if (this.app && typeof this.app.notice === "function") {
-      this.app.notice(message, timeout);
-      return;
-    }
     try {
       if (typeof __require === "function") {
         const obs = __require("obsidian");
@@ -240,7 +246,7 @@ export class StudyHubStore {
 
   setUndo(label, undoFn) {
     if (this._undoTimer) clearTimeout(this._undoTimer);
-    this.state.undoEntry = { label, undoFn, expiresAt: Date.now() + 5500 };
+    this.state.undoEntry = { label, undoFn };
     this._undoTimer = setTimeout(() => {
       this.state.undoEntry = null;
       this._undoTimer = null;
@@ -371,9 +377,7 @@ export class StudyHubStore {
         return { ok: false, blocked: true, error: diskRes.error };
       }
       const diskData = diskRes.status === "ok" ? diskRes.data : null;
-      const merged = typeof mergeCallback === "function"
-        ? await mergeCallback(diskData)
-        : mergeCallback;
+      const merged = await mergeCallback(diskData);
       if (!merged) {
         return { ok: false, aborted: true };
       }
@@ -467,7 +471,7 @@ export class StudyHubStore {
   async _loadHomeworks(commit = true) {
     const f = this.app.vault.getAbstractFileByPath(PATHS.hwIndex);
     if (!f || typeof f.stat === "undefined") {
-      const empty = { todo: [], done: [], all: [] };
+      const empty = { todo: [], done: [] };
       if (commit) {
         this.state.homeworks = empty;
         this.state.hwLoadError = true;
@@ -497,18 +501,12 @@ export class StudyHubStore {
     const res = await this._readJson(PATHS.studyProgressFile);
     if (res.status === "ok") {
       this._clearReadError(PATHS.studyProgressFile);
-      const data = { schema_version: 1, ...res.data };
-      if (!data.questions || typeof data.questions !== "object" || Array.isArray(data.questions)) {
-        data.questions = {};
-      }
-      if (!Array.isArray(data.mockRuns)) {
-        data.mockRuns = [];
-      }
+      const data = normalizeStudyProgress(res.data);
       if (commit) this.state.studyProgress = data;
       return data;
     }
     if (res.status === "missing") {
-      const empty = { schema_version: 1, questions: {}, mockRuns: [] };
+      const empty = createEmptyProgress();
       if (commit) this.state.studyProgress = empty;
       return empty;
     }
@@ -583,14 +581,12 @@ export class StudyHubStore {
         recent.push({
           path: f.path,
           name: f.basename,
-          date: normalizeDateStr(fm.date) || f.basename.slice(0, 10),
           qualified: Number(fm.qualified_items || 0),
           conditional: Number(fm.conditional_items || 0),
-          status: fm.status || "",
           runMode: fm.run_mode || "production",
         });
       } else if (/^日报\/归档\/\d{4}-\d{2}-\d{2}_每日简报.*\.md$/.test(f.path)) {
-        archived.push({ path: f.path, name: f.basename, date: f.basename.slice(0, 10) });
+        archived.push({ path: f.path, name: f.basename });
       }
     }
     recent.sort((a, b) => b.name.localeCompare(a.name));
@@ -626,13 +622,12 @@ export class StudyHubStore {
       const questionBank = subFiles.find(sf => sf.path.includes("/questions/") && sf.basename.includes("刷题总汇"));
       const mockExam = subFiles.find(sf => sf.path.includes("/questions/") && sf.basename.includes("全真模拟卷"));
 
-      let qStats = { total: 0, must: 0, high: 0, mastered: 0, fuzzy: 0, wrong: 0 };
+      let qStats = { total: 0, must: 0, mastered: 0, fuzzy: 0, wrong: 0 };
       if (questionBank) {
         const qs = await this.getQuestionsForCourse(courseKey, questionBank.path);
         qStats.total = qs.length;
         for (const q of qs) {
           if (q.priority === "must") qStats.must++;
-          if (q.priority === "high") qStats.high++;
           const st = progressMap[q.id]?.state;
           if (st === "mastered") qStats.mastered++;
           else if (st === "fuzzy") qStats.fuzzy++;
@@ -650,7 +645,6 @@ export class StudyHubStore {
       courses.push({
         course: courseKey,
         displayName,
-        folder,
         archivePath: f.path,
         examDate,
         examTime,
@@ -708,25 +702,15 @@ export class StudyHubStore {
   async markQuestionState(questionId, state, { silent = false } = {}) {
     let mergedProgress = null;
     const res = await this._writeJson(PATHS.studyProgressFile, (diskData) => {
-      const base = diskData && typeof diskData === "object"
-        ? diskData
-        : { schema_version: 1, questions: {}, mockRuns: [] };
-      const questions = base.questions && typeof base.questions === "object" && !Array.isArray(base.questions)
-        ? { ...base.questions }
-        : {};
-      const mockRuns = Array.isArray(base.mockRuns) ? [...base.mockRuns] : [];
+      const progress = normalizeStudyProgress(diskData);
+      const questions = progress.questions;
       const prev = questions[questionId] || { attempts: 0 };
       questions[questionId] = {
         state, // "mastered" | "fuzzy" | "wrong"
         attempts: (prev.attempts || 0) + 1,
         updated_at: localIsoNow(),
       };
-      mergedProgress = {
-        schema_version: 1,
-        ...base,
-        questions,
-        mockRuns,
-      };
+      mergedProgress = progress;
       return mergedProgress;
     });
     if (!res.ok) return false;
@@ -741,14 +725,8 @@ export class StudyHubStore {
   async recordMockRun(course, elapsedSec, score, fullScore = 100) {
     let mergedProgress = null;
     const res = await this._writeJson(PATHS.studyProgressFile, (diskData) => {
-      const base = diskData && typeof diskData === "object"
-        ? diskData
-        : { schema_version: 1, questions: {}, mockRuns: [] };
-      const questions = base.questions && typeof base.questions === "object" && !Array.isArray(base.questions)
-        ? { ...base.questions }
-        : {};
-      const mockRuns = Array.isArray(base.mockRuns) ? [...base.mockRuns] : [];
-      mockRuns.unshift({
+      const progress = normalizeStudyProgress(diskData);
+      progress.mockRuns.unshift({
         course,
         date: todayYMD(),
         elapsedSec,
@@ -756,12 +734,8 @@ export class StudyHubStore {
         fullScore,
         recorded_at: localIsoNow(),
       });
-      mergedProgress = {
-        schema_version: 1,
-        ...base,
-        questions,
-        mockRuns: mockRuns.slice(0, 30),
-      };
+      progress.mockRuns = progress.mockRuns.slice(0, 30);
+      mergedProgress = progress;
       return mergedProgress;
     });
     if (!res.ok) return false;
@@ -977,7 +951,6 @@ export class StudyHubStore {
       complete: "已标记完成",
       dismiss: "已去除机会",
       restore: "已恢复至待分诊",
-      "update-meta": "已更新备注/工时",
     };
 
     if (action !== "update-meta") {
