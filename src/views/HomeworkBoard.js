@@ -90,7 +90,10 @@ export function renderHomeworkBoard(container, store, uiState, callbacks) {
   const rTop = el("div", "sh-card-head");
   const chips = el("div", "sh-badge-row");
   chips.appendChild(el("span", "sh-pill sh-pill-ochre", `待完成 ${activeTodo.length} 项`));
-  chips.appendChild(el("span", "sh-pill sh-pill-pine", `已完成 ${doneCount} 项`));
+  if (misplaced.length > 0) {
+    chips.appendChild(el("span", "sh-pill sh-pill-indigo", `待整理 ${misplaced.length} 项`));
+  }
+  chips.appendChild(el("span", "sh-pill sh-pill-pine", `已完成 ${doneAll.length} 项`));
 
   const dated = activeTodo.filter(x => x.due).sort((a, b) => a.due.localeCompare(b.due));
   if (dated.length) {
@@ -198,6 +201,27 @@ export function renderHomeworkBoard(container, store, uiState, callbacks) {
     root.appendChild(sec);
   }
 
+  // 待整理（待完成区已勾选，独立分组始终可见，不受已完成 15 条截断影响）
+  if (misplaced.length > 0) {
+    const misplacedSec = el("section", "sh-card sh-hw-misplaced");
+    misplacedSec.appendChild(
+      el(
+        "div",
+        "sh-card-head",
+        `<div class="sh-card-title">${ICONS.archive(15)}<span>待整理（待完成区已勾选，${misplaced.length} 项）</span></div>`
+      )
+    );
+    misplacedSec.appendChild(
+      el("div", "sh-item-meta", "在待完成区已勾选，可反勾恢复或一键整理归档")
+    );
+    const misplacedList = el("div", "sh-done-list");
+    for (const it of misplaced) {
+      misplacedList.appendChild(renderDoneHwRow(it, store, "取消勾选将恢复为待完成"));
+    }
+    misplacedSec.appendChild(misplacedList);
+    root.appendChild(misplacedSec);
+  }
+
   // 已完成折叠预览（持久化展开状态、恢复内链、支持超 15 条展开全部）
   const doneSec = el("details", "sh-card sh-details");
   if (uiState.hwDoneOpen) doneSec.open = true;
@@ -210,32 +234,7 @@ export function renderHomeworkBoard(container, store, uiState, callbacks) {
   const showAllDone = Boolean(uiState.hwDoneShowAll);
   const shownDone = showAllDone ? doneAll : doneAll.slice(0, 15);
   for (const it of shownDone) {
-    const row = el("div", "sh-hw-row is-done");
-    const cb = document.createElement("input");
-    cb.type = "checkbox";
-    cb.className = "sh-checkbox";
-    cb.checked = true;
-    cb.title = "取消勾选将移回 ## 待完成";
-    cb.addEventListener("change", async () => {
-      const ok = await store.toggleHomework(it, false);
-      if (!ok) cb.checked = !!it.completed;
-    });
-    row.appendChild(cb);
-
-    const info = el("div", "sh-item-main");
-    if (it.linkPath) {
-      const tBtn = el("button", "sh-link-btn", `<strong>${escapeHtml(it.course)}</strong>｜${escapeHtml(it.title)}`);
-      tBtn.type = "button";
-      tBtn.addEventListener("click", () => store.openFile(it.linkPath));
-      info.appendChild(tBtn);
-    } else {
-      info.appendChild(el("div", "sh-item-title", `${escapeHtml(it.course)}｜${escapeHtml(it.title)}`));
-    }
-    if (it.doneDate) {
-      info.appendChild(el("div", "sh-item-meta", `完成于 ${escapeHtml(it.doneDate)}`));
-    }
-    row.appendChild(info);
-    doneList.appendChild(row);
+    doneList.appendChild(renderDoneHwRow(it, store, "取消勾选将移回 ## 待完成"));
   }
 
   if (doneAll.length > 15) {
@@ -256,6 +255,40 @@ export function renderHomeworkBoard(container, store, uiState, callbacks) {
   root.appendChild(doneSec);
 
   container.appendChild(root);
+}
+
+function renderDoneHwRow(it, store, checkboxTitle) {
+  const row = el("div", "sh-hw-row is-done");
+  const cb = document.createElement("input");
+  cb.type = "checkbox";
+  cb.className = "sh-checkbox";
+  cb.checked = true;
+  cb.title = checkboxTitle;
+  cb.addEventListener("change", async () => {
+    let ok = false;
+    try {
+      ok = await store.toggleHomework(it, false);
+    } catch (_) {
+      ok = false;
+    }
+    if (!ok) cb.checked = true;
+  });
+  row.appendChild(cb);
+
+  const info = el("div", "sh-item-main");
+  if (it.linkPath) {
+    const tBtn = el("button", "sh-link-btn", `<strong>${escapeHtml(it.course)}</strong>｜${escapeHtml(it.title)}`);
+    tBtn.type = "button";
+    tBtn.addEventListener("click", () => store.openFile(it.linkPath));
+    info.appendChild(tBtn);
+  } else {
+    info.appendChild(el("div", "sh-item-title", `${escapeHtml(it.course)}｜${escapeHtml(it.title)}`));
+  }
+  if (it.doneDate) {
+    info.appendChild(el("div", "sh-item-meta", `完成于 ${escapeHtml(it.doneDate)}`));
+  }
+  row.appendChild(info);
+  return row;
 }
 
 function renderHwItem(hw, today, store) {
@@ -301,22 +334,41 @@ function renderHwItem(hw, today, store) {
   dateInput.className = "sh-date-inline";
   dateInput.value = hw.due || "";
   dateInput.title = "修改或清空截止日期";
-  dateInput.addEventListener("change", () => {
-    store.updateHomeworkDue(hw, dateInput.value || "");
-  });
   dateWrap.appendChild(dateInput);
 
+  let clearBtn = null;
   if (hw.due) {
-    const clearBtn = document.createElement("button");
+    clearBtn = document.createElement("button");
     clearBtn.type = "button";
     clearBtn.className = "sh-btn sh-btn-ghost sh-btn-sm";
     clearBtn.title = "清空截止日期";
     clearBtn.setAttribute("aria-label", "清空截止日期");
     clearBtn.textContent = "×";
-    clearBtn.addEventListener("click", () => {
-      store.updateHomeworkDue(hw, "");
-    });
     dateWrap.appendChild(clearBtn);
+  }
+
+  async function applyDue(nextDue) {
+    dateInput.disabled = true;
+    if (clearBtn) clearBtn.disabled = true;
+    let ok = false;
+    try {
+      ok = await store.updateHomeworkDue(hw, nextDue);
+    } catch (_) {
+      ok = false;
+    } finally {
+      if (!ok) dateInput.value = hw.due || "";
+      dateInput.disabled = false;
+      if (clearBtn) clearBtn.disabled = false;
+    }
+  }
+
+  dateInput.addEventListener("change", () => {
+    applyDue(dateInput.value || "");
+  });
+  if (clearBtn) {
+    clearBtn.addEventListener("click", () => {
+      applyDue("");
+    });
   }
   row.appendChild(dateWrap);
 
