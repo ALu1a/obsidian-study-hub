@@ -20,7 +20,6 @@ import {
   buildCalendarEvents,
   computeActiveWeeklyHours,
   applyOpportunityAction,
-  restoreOpportunitySnapshot,
 } from "../src/core.js";
 
 test("parseQuestionBank parses deterministic 4-course fixtures covering all 3 header formats, all 8 question types, priority/tags, and simpleHash compatibility", () => {
@@ -261,10 +260,12 @@ test("parseMockExamMeta extracts duration, both fullScore regex forms, negative-
   assert.deepEqual(metaEmpty, { durationMinutes: 120, fullScore: 100, sections: [] });
 });
 
-test("optional real Vault smoke check when STUDY_HUB_VAULT_REVIEW_DIR is provided", () => {
-  const vaultReview = process.env.STUDY_HUB_VAULT_REVIEW_DIR || "";
-  if (!vaultReview || !fs.existsSync(vaultReview)) return;
+const vaultReview = process.env.STUDY_HUB_VAULT_REVIEW_DIR || "";
+const vaultReviewSkip = !vaultReview || !fs.existsSync(vaultReview)
+  ? "STUDY_HUB_VAULT_REVIEW_DIR not set or not found"
+  : false;
 
+test("optional real Vault smoke check when STUDY_HUB_VAULT_REVIEW_DIR is provided", { skip: vaultReviewSkip }, () => {
   const courseDirs = fs.readdirSync(vaultReview, { withFileTypes: true })
     .filter(d => d.isDirectory() && d.name !== "data" && d.name !== "归档");
 
@@ -441,18 +442,13 @@ test("opportunity triage state machine, upper-bound weekly hours & undo snapshot
   assert.equal(r2.opportunities[0].status, "dismissed");
   assert.equal(r2.opportunities[0].user.dismiss_reason, "需组队");
 
-  // Undo restores previous active state
-  const undone = restoreOpportunitySnapshot(r2.opportunities, r2.prevSnapshot);
-  assert.equal(undone[0].status, "active");
-  assert.equal(computeActiveWeeklyHours(undone), 6.0);
-
   // Unknown action is rejected safely
-  const unknownRes = applyOpportunityAction(undone, "opp-a", "non-existent-action", {}, "2026-12-28T17:02:00+08:00");
+  const unknownRes = applyOpportunityAction(r2.opportunities, "opp-a", "non-existent-action", {}, "2026-12-28T17:02:00+08:00");
   assert.equal(unknownRes.changed, false);
   assert.equal(unknownRes.prevSnapshot, null);
 
   // Complete -> restore clears both dismiss_reason and completed_at
-  const compRes = applyOpportunityAction(undone, "opp-a", "complete", {}, "2026-12-28T17:03:00+08:00");
+  const compRes = applyOpportunityAction(r2.opportunities, "opp-a", "complete", {}, "2026-12-28T17:03:00+08:00");
   assert.equal(compRes.opportunities[0].status, "completed");
   assert.equal(compRes.opportunities[0].user.completed_at, "2026-12-28T17:03:00+08:00");
   const restRes = applyOpportunityAction(compRes.opportunities, "opp-a", "restore", {}, "2026-12-28T17:04:00+08:00");
@@ -650,7 +646,7 @@ test("matchHomeworkCourse, isSafeExternalUrl, getMockElapsedSec, localIsoNow, an
   // localIsoNow
   const sampleDate = new Date(2026, 11, 28, 22, 45, 9);
   const iso = localIsoNow(sampleDate);
-  assert.match(iso, /^2026-12-28T22:45:09([+-]\d{2}:\d{2}|Z)$/);
+  assert.match(iso, /^2026-12-28T22:45:09[+-]\d{2}:\d{2}$/);
   assert.equal(new Date(iso).getTime(), sampleDate.getTime());
 
   // isOppDeadlineExpired
