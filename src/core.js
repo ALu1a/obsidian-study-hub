@@ -121,7 +121,7 @@ export function isExamFinished(examDate, examTime = "", now = new Date()) {
 }
 
 // ============================================================================
-// 2. 题库与模拟卷确定性解析器（支持 bold / ### / #### 题头与 8 类题型）
+// 2. 题库与模拟卷确定性解析器
 // ============================================================================
 
 function detectPriority(text) {
@@ -473,7 +473,6 @@ function ensureHeadingSection(lines, headingRe, headingTitle) {
   }
 }
 
-// 全行扫描找唯一匹配；返回 { idx } 或 { idx: -1, error: "ambiguous" | "not_found" }
 function findUniqueLineIndex(lines, rawLine) {
   const matches = [];
   for (let i = 0; i < lines.length; i++) {
@@ -484,7 +483,6 @@ function findUniqueLineIndex(lines, rawLine) {
   return { idx: -1, error: "not_found" };
 }
 
-// 目标行无法定位时的统一拒绝返回
 function targetErrorResult(markdown, error) {
   return {
     changed: false,
@@ -493,7 +491,6 @@ function targetErrorResult(markdown, error) {
   };
 }
 
-// 已有 ✅ 日期就不覆盖，只在行尾补缺失的日期
 function appendDoneDate(line, date) {
   if (/✅\s*\d{4}-\d{2}-\d{2}/.test(line)) return line;
   return `${line.trimEnd()} ✅ ${date}`;
