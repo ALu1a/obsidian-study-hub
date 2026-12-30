@@ -422,15 +422,18 @@ test("mockTimer persistence via persistence.loadData/saveData and null-persisten
   await store.setMockTimer(initialTimer);
   assert.equal(store.state.mockTimer.course, "数据结构");
   assert.equal(persistedBlob.mockTimer.course, "数据结构");
+  assert.equal(persistedBlob.otherSetting, "keep");
 
   await store.updateMockTimer({ running: false, pausedElapsed: 360 });
   assert.equal(store.state.mockTimer.running, false);
   assert.equal(store.state.mockTimer.pausedElapsed, 360);
   assert.equal(persistedBlob.mockTimer.pausedElapsed, 360);
+  assert.equal(persistedBlob.otherSetting, "keep");
 
   await store.clearMockTimer();
   assert.ok(!store.state.mockTimer?.active);
   assert.ok(!persistedBlob.mockTimer?.active);
+  assert.equal(persistedBlob.otherSetting, "keep");
 
   // Null persistence degrades safely to memory-only
   const memStore = new StudyHubStore(mock.app, null);
@@ -587,4 +590,249 @@ test("store.toggleHomework + targeted Undo restores exact line in ## 已完成 w
   assert.ok(todoLines.includes(misplacedDone), "earlier misplaced [x] duplicate in ## 待完成 must remain untouched");
   assert.ok(todoLines.includes(targetTodo), "toggled item must be restored to ## 待完成");
   assert.deepEqual(doneLines, [oldDone], "only the toggled item in ## 已完成 should be removed on Undo");
+});
+
+test("Issue #10: stale overlapping refresh() neither sets new readFailedPaths nor clears newer errors", async (t) => {
+  // Case A: slow failing refresh #1 finishes after fast healthy refresh #2
+  clearNotices();
+  const mockA = createMockObsidianApp({
+    "作业/00-作业索引.md": VALID_HW_INDEX,
+    "日报/data/opportunities.json": "{broken",
+  });
+  let releaseSlowFail;
+  let gateFailOnce = true;
+  mockA.hooks.onRead = async (p, raw) => {
+    if (p === "日报/data/opportunities.json" && gateFailOnce) {
+      gateFailOnce = false;
+      await new Promise(resolve => { releaseSlowFail = resolve; });
+    }
+    return raw;
+  };
+
+  const storeA = new StudyHubStore(mockA.app);
+  t.after(() => storeA.dispose());
+
+  const slowFailP = storeA.refresh();
+  await new Promise(r => setTimeout(r, 10));
+
+  mockA.files.set("日报/data/opportunities.json", JSON.stringify({ opportunities: [{ id: "ok", status: "inbox" }] }));
+  const ok2 = await storeA.refresh();
+  assert.equal(ok2, true);
+  assert.deepEqual(storeA.state.readFailedPaths, {});
+
+  releaseSlowFail();
+  const res1 = await slowFailP;
+  assert.equal(res1, false);
+  assert.deepEqual(storeA.state.readFailedPaths, {}, "stale slow failure must not pollute readFailedPaths");
+  assert.equal(notices.length, 0, "stale slow failure must not emit read-error Notice");
+
+  // Case B: slow succeeding refresh #1 finishes after fast failing refresh #2
+  clearNotices();
+  const mockB = createMockObsidianApp({
+    "作业/00-作业索引.md": VALID_HW_INDEX,
+    "日报/data/opportunities.json": JSON.stringify({ opportunities: [{ id: "ok", status: "inbox" }] }),
+  });
+  let releaseSlowOk;
+  let gateOkOnce = true;
+  mockB.hooks.onRead = async (p, raw) => {
+    if (p === "日报/data/opportunities.json" && gateOkOnce) {
+      gateOkOnce = false;
+      await new Promise(resolve => { releaseSlowOk = resolve; });
+    }
+    return raw;
+  };
+
+  const storeB = new StudyHubStore(mockB.app);
+  t.after(() => storeB.dispose());
+
+  const slowOkP = storeB.refresh();
+  await new Promise(r => setTimeout(r, 10));
+
+  mockB.files.set("日报/data/opportunities.json", "{still broken");
+  const okB2 = await storeB.refresh();
+  assert.equal(okB2, true);
+  assert.ok(storeB.state.readFailedPaths["日报/data/opportunities.json"], "newer error must be recorded");
+
+  releaseSlowOk();
+  const resB1 = await slowOkP;
+  assert.equal(resB1, false);
+  assert.ok(storeB.state.readFailedPaths["日报/data/opportunities.json"], "stale slow success must not clear newer write lock");
+});
+
+test("Issue #11: deleting corrupted files clears readFailedPaths on refresh (while missing hwIndex keeps hwLoadError)", async (t) => {
+  clearNotices();
+  const mock = createMockObsidianApp(
+    {
+      "作业/00-作业索引.md": VALID_HW_INDEX,
+      "复习/data/study-progress.json": "{bad-sp",
+      "日报/data/opportunities.json": "{bad-opp",
+      "日报/data/preferences.json": "{bad-pref",
+      "日报/data/profile-snapshot.json": "{bad-snap",
+      "日报/data/insights.json": "{bad-ins",
+      "复习/已结课/00_课程档案.md": "# 档案",
+    },
+    {
+      "复习/已结课/00_课程档案.md": { course: "已结课", exam_date: "2020-01-01" },
+    }
+  );
+
+  const origCachedRead = mock.app.vault.cachedRead.bind(mock.app.vault);
+  let failHwRead = true;
+  mock.app.vault.cachedRead = async (f) => {
+    if (f.path === "作业/00-作业索引.md" && failHwRead) {
+      throw new Error("EACCES: homework index unreadable");
+    }
+    return origCachedRead(f);
+  };
+
+  const store = new StudyHubStore(mock.app);
+  t.after(() => store.dispose());
+  await store.refresh();
+
+  // All 6 paths locked in readFailedPaths
+  const allPaths = [
+    "复习/data/study-progress.json",
+    "日报/data/opportunities.json",
+    "日报/data/preferences.json",
+    "日报/data/profile-snapshot.json",
+    "日报/data/insights.json",
+    "作业/00-作业索引.md",
+  ];
+  for (const p of allPaths) {
+    assert.ok(store.state.readFailedPaths[p], `expected readFailedPaths to contain ${p}`);
+  }
+  assert.equal(store.state.hwLoadError, true);
+  assert.equal(store.state.courses[0].canArchive, false);
+
+  // Writes must remain blocked while corrupt files exist
+  assert.equal(await store.markQuestionState("q1", "mastered"), false);
+  assert.equal(await store.savePreferences({ max_cost_cny: 200 }), false);
+  assert.equal(await store.addHomework({ course: "离散数学", title: "受阻任务", due: "2027-01-01" }), false);
+
+  // Delete all 6 files on disk -> refresh() must clear readFailedPaths
+  failHwRead = false;
+  for (const p of allPaths) {
+    mock.files.delete(p);
+  }
+  await store.refresh();
+
+  for (const p of allPaths) {
+    assert.equal(store.state.readFailedPaths[p], undefined, `expected ${p} cleared after deletion`);
+  }
+  // Missing hwIndex MUST retain hwLoadError === true and canArchive === false
+  assert.equal(store.state.hwLoadError, true);
+  assert.equal(store.state.courses[0].canArchive, false);
+
+  // Recreating JSON files via writes now succeeds
+  assert.equal(await store.markQuestionState("q1", "mastered"), true);
+  assert.equal(JSON.parse(mock.files.get("复习/data/study-progress.json")).questions.q1.state, "mastered");
+
+  assert.equal(await store.savePreferences({ max_cost_cny: 300 }), true);
+  assert.equal(JSON.parse(mock.files.get("日报/data/preferences.json")).max_cost_cny, 300);
+
+  // opportunities.json write path unlocked (even with empty list, add/update isn't blocked by readFailedPaths)
+  mock.files.set("日报/data/opportunities.json", JSON.stringify({ opportunities: [{ id: "opp-1", name: "新机会", status: "inbox" }] }));
+  await store.refresh();
+  assert.equal(await store.actOnOpportunity("opp-1", "adopt"), true);
+});
+
+test("Issue #12: single course question bank read error degrades gracefully without caching empty list or aborting refresh", async (t) => {
+  clearNotices();
+  const bankMd = [
+    "## 一、名词解释",
+    "",
+    "**1. 🔥 必考** 概念一",
+    "> [!success]- 点击查看答案",
+    "> 答案一。",
+  ].join("\n");
+
+  const goodBankPath = "复习/正常课/questions/正常课_刷题总汇.md";
+  const badBankPath = "复习/异常课/questions/异常课_刷题总汇.md";
+
+  const mock = createMockObsidianApp({
+    "作业/00-作业索引.md": VALID_HW_INDEX,
+    "复习/正常课/00_课程档案.md": "# 正常课",
+    [goodBankPath]: bankMd,
+    "复习/异常课/00_课程档案.md": "# 异常课",
+    [badBankPath]: bankMd,
+  });
+
+  const origCachedRead = mock.app.vault.cachedRead.bind(mock.app.vault);
+  let failBadBank = true;
+  mock.app.vault.cachedRead = async (f) => {
+    if (f.path === badBankPath && failBadBank) {
+      throw new Error("EIO: disk read error");
+    }
+    return origCachedRead(f);
+  };
+
+  const store = new StudyHubStore(mock.app);
+  t.after(() => store.dispose());
+
+  // refresh() must succeed instead of rejecting
+  const ok = await store.refresh();
+  assert.equal(ok, true);
+  assert.equal(store.state.loaded, true);
+
+  const goodCourse = store.state.courses.find(c => c.course === "正常课");
+  const badCourse = store.state.courses.find(c => c.course === "异常课");
+  assert.equal(goodCourse.qStats.total, 1);
+  assert.equal(goodCourse.qStats.must, 1);
+  assert.deepEqual(badCourse.qStats, { total: 0, must: 0, mastered: 0, fuzzy: 0, wrong: 0 });
+  assert.ok(store.state.readFailedPaths[badBankPath], "failing bank path must be recorded in readFailedPaths");
+  assert.equal(store.questionCache.has(badBankPath), false, "failed bank read must not populate empty cache");
+
+  // Restore bank readability -> refresh() reloads course and clears error
+  failBadBank = false;
+  await store.refresh();
+  const recoveredCourse = store.state.courses.find(c => c.course === "异常课");
+  assert.equal(recoveredCourse.qStats.total, 1);
+  assert.equal(store.state.readFailedPaths[badBankPath], undefined);
+  assert.equal(store.questionCache.has(badBankPath), true);
+});
+
+test("Issue #13: _persistMockTimer aborts saveData on loadData throw or non-object, allows null/undefined", async (t) => {
+  const mock = createMockObsidianApp({ "作业/00-作业索引.md": VALID_HW_INDEX });
+
+  // 1) loadData throws / returns array / returns string -> saveData MUST NOT be called
+  for (const mode of ["throw", "array", "string"]) {
+    clearNotices();
+    let saveCalled = 0;
+    const originalBlob = { otherSetting: "keep", mockTimer: { active: false } };
+    const persistence = {
+      async loadData() {
+        if (mode === "throw") throw new Error("disk read failure");
+        if (mode === "array") return [1, 2, 3];
+        return "corrupted-json";
+      },
+      async saveData() {
+        saveCalled++;
+      },
+    };
+    const store = new StudyHubStore(mock.app, persistence);
+    t.after(() => store.dispose());
+    const saved = await store._persistMockTimer();
+    assert.equal(saved, false, `expected abort for mode=${mode}`);
+    assert.equal(saveCalled, 0, `saveData must not be called for mode=${mode}`);
+    assert.equal(originalBlob.otherSetting, "keep");
+    assert.ok(notices.some(n => n.message.includes("读取插件数据失败")));
+  }
+
+  // 2) loadData returns null / undefined (first install) -> saveData succeeds
+  for (const initial of [null, undefined]) {
+    let savedPayload = null;
+    const persistence = {
+      async loadData() {
+        return initial;
+      },
+      async saveData(data) {
+        savedPayload = data;
+      },
+    };
+    const store = new StudyHubStore(mock.app, persistence);
+    t.after(() => store.dispose());
+    await store.setMockTimer({ active: true, course: "数据结构" });
+    assert.equal(savedPayload.mockTimer.course, "数据结构");
+    assert.equal(savedPayload.mockTimer.active, true);
+  }
 });
