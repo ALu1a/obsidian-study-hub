@@ -21,11 +21,10 @@ const TABS = [
 ];
 
 class StudyHubShell {
-  constructor(containerEl, plugin, initialTab = "command-center", component = null, embedded = false) {
+  constructor(containerEl, plugin, initialTab = "command-center", embedded = false) {
     this.containerEl = containerEl;
     this.plugin = plugin;
     this.store = plugin.store;
-    this.component = component || plugin;
     this.embedded = embedded;
     this.activeTab = TABS.some(t => t.id === initialTab) ? initialTab : "command-center";
     this.containerWidth = 0;
@@ -33,16 +32,7 @@ class StudyHubShell {
     this._switchingTab = false;
     this._scrollTabIntoViewPending = false;
     this.uiState = {
-      quiz: {
-        active: false,
-        course: "",
-        filter: "must-or-wrong",
-        section: "全部",
-        index: 0,
-        revealed: false,
-        ratingPending: false,
-        allQuestions: [],
-      },
+      quiz: { active: false },
       shellWidth: 0,
     };
     this._unsub = null;
@@ -69,7 +59,6 @@ class StudyHubShell {
     this._undoHost.style.display = "none";
 
     this._bodyEl = document.createElement("div");
-    this._bodyEl.className = "sh-body";
 
     this._rootEl.appendChild(this._navEl);
     this._rootEl.appendChild(this._undoHost);
@@ -105,9 +94,7 @@ class StudyHubShell {
     }
 
     this._unsub = this.store.subscribe(() => this.render());
-    if (typeof this.store.subscribeUndo === "function") {
-      this._unsubUndo = this.store.subscribeUndo(() => this._renderUndoBar());
-    }
+    this._unsubUndo = this.store.subscribeUndo(() => this._renderUndoBar());
     this.plugin._shells?.add(this);
     window.addEventListener("keydown", this._keyHandler);
 
@@ -231,10 +218,6 @@ class StudyHubShell {
           ? questions.some(q => q.priority === "must" || ["wrong", "fuzzy"].includes(progressMap[q.id]?.state))
           : true;
 
-    this._saveCurrentScroll();
-    this.activeTab = "review";
-    this._switchingTab = true;
-    this._scrollTabIntoViewPending = true;
     this.uiState.quiz = {
       active: true,
       course: course.course,
@@ -248,7 +231,7 @@ class StudyHubShell {
       ratingPending: false,
       shuffledOrder: null,
     };
-    this.render();
+    this.switchTab("review");
   }
 
   _renderUndoBar() {
@@ -305,11 +288,6 @@ class StudyHubShell {
       this._navEl.appendChild(btn);
     }
 
-    // 若 store 不支持 subscribeUndo（向后兼容），仍同步刷新 Undo 条
-    if (!this._unsubUndo) {
-      this._renderUndoBar();
-    }
-
     this._bodyEl.empty();
     const callbacks = {
       switchTab: (tabId, subState) => this.switchTab(tabId, subState),
@@ -323,7 +301,7 @@ class StudyHubShell {
     } else if (this.activeTab === "command-center") {
       renderCommandCenter(this._bodyEl, this.store, this.uiState, callbacks);
     } else if (this.activeTab === "review") {
-      renderReviewDeck(this._bodyEl, this.store, this.uiState, callbacks, { MarkdownRenderer, Component }, this.component);
+      renderReviewDeck(this._bodyEl, this.store, this.uiState, callbacks, { MarkdownRenderer, Component });
     } else if (this.activeTab === "homework") {
       renderHomeworkBoard(this._bodyEl, this.store, this.uiState, callbacks);
     } else if (this.activeTab === "explorer") {
@@ -385,7 +363,7 @@ class StudyHubItemView extends ItemView {
     const content = this.containerEl.children[1];
     content.empty();
     content.addClass("sh-leaf-wrap");
-    this.shell = new StudyHubShell(content, this.plugin, this.initialTab, this, false);
+    this.shell = new StudyHubShell(content, this.plugin, this.initialTab, false);
     this.shell.mount();
   }
 
@@ -408,7 +386,7 @@ class StudyHubItemView extends ItemView {
 class StudyHubCodeBlockChild extends MarkdownRenderChild {
   constructor(containerEl, plugin, viewName) {
     super(containerEl);
-    this.shell = new StudyHubShell(containerEl, plugin, viewName, this, true);
+    this.shell = new StudyHubShell(containerEl, plugin, viewName, true);
   }
 
   onload() {
@@ -594,11 +572,8 @@ export default class StudyHubPlugin extends Plugin {
       }
       this._shells.clear();
     }
-    if (this.store && typeof this.store.dispose === "function") {
-      this.store.dispose();
-    }
+    this.store?.dispose();
     document.body.classList.remove("sh-plugin-active");
-    document.body.classList.remove("sh-cloze-mode");
     document.querySelectorAll(".sh-cloze-leaf").forEach(el => el.classList.remove("sh-cloze-leaf"));
     document.querySelectorAll("mark.sh-revealed, .cm-highlight.sh-revealed").forEach(el => el.classList.remove("sh-revealed"));
   }
@@ -609,11 +584,7 @@ export default class StudyHubPlugin extends Plugin {
     const elapsed = getMockElapsedSec(mt);
     const remain = Math.max(0, (mt.durationSec || 0) - elapsed);
     if (remain === 0 && !mt.alertedZero) {
-      if (typeof this.store.updateMockTimer === "function") {
-        this.store.updateMockTimer({ alertedZero: true });
-      } else {
-        mt.alertedZero = true;
-      }
+      this.store.updateMockTimer({ alertedZero: true });
       new Notice(`「${mt.displayName || mt.course}」模拟考倒计时已归零（未自动交卷，请核对后手动交卷记录）`, 8000);
     }
     if (mt.running) {
@@ -651,7 +622,6 @@ export default class StudyHubPlugin extends Plugin {
   toggleClozeMode() {
     const next = !this.store.state.clozeMode;
     this.store.state.clozeMode = next;
-    document.body.classList.toggle("sh-cloze-mode", next);
     this._syncClozeLeafClasses();
     if (!next) {
       document.querySelectorAll("mark.sh-revealed, .cm-highlight.sh-revealed").forEach(m => m.classList.remove("sh-revealed"));
