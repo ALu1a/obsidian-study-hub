@@ -53,6 +53,59 @@ export function getOppEffectiveWeeklyHours(opp) {
   return getOppDefaultWeeklyHoursUpper(opp);
 }
 
+function isNonNegFiniteHours(v) {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0;
+}
+
+export function formatOppWeeklyHours(opp, { fallback = "工时待核" } = {}) {
+  const custom = opp?.user?.custom_weekly_hours;
+  if (isNonNegFiniteHours(custom)) {
+    return `${custom}h/周（自定）`;
+  }
+  const wh = opp?.weekly_hours;
+  if (Array.isArray(wh)) {
+    const firstValid = isNonNegFiniteHours(wh[0]);
+    const secondValid = isNonNegFiniteHours(wh[1]);
+    if (firstValid && secondValid) {
+      return wh[0] === wh[1] ? `${wh[0]}h/周` : `${wh[0]}—${wh[1]}h/周`;
+    }
+    if (firstValid) return `${wh[0]}h/周`;
+    if (secondValid) return `${wh[1]}h/周`;
+  } else if (isNonNegFiniteHours(wh)) {
+    return `${wh}h/周`;
+  }
+  return fallback;
+}
+
+const OPP_DATA_PATH = "日报/data/opportunities.json";
+
+export async function runOpportunityAction(store, oppId, action, extra = {}, opts = {}) {
+  let ok = false;
+  let threw = false;
+  let errorMsg = "";
+  try {
+    ok = Boolean(await store.actOnOpportunity(oppId, action, extra));
+  } catch (e) {
+    ok = false;
+    threw = true;
+    errorMsg = e?.message || String(e);
+  }
+
+  if (ok) {
+    opts.onSuccess?.();
+    return true;
+  }
+
+  const alreadyNotified = !threw && Boolean(store?.state?.readFailedPaths?.[OPP_DATA_PATH]);
+  const failMessage =
+    opts.failMessage || (threw && errorMsg ? `操作保存失败：${errorMsg}` : "操作保存失败，请重试");
+  if (!alreadyNotified) {
+    store?._notify?.(failMessage, 4500);
+  }
+  opts.onFailure?.({ threw, errorMsg, alreadyNotified, failMessage });
+  return false;
+}
+
 export function getBudgetWarningText({ usedHours, capHours, oppHours = 0, isAdopt = false, overCapText }) {
   const used = round1(usedHours);
   const cap = round1(capHours);

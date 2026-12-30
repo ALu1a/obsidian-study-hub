@@ -10,6 +10,8 @@ import {
   round1,
   getOppDefaultWeeklyHoursUpper,
   getOppEffectiveWeeklyHours,
+  formatOppWeeklyHours,
+  runOpportunityAction,
   getBudgetWarningText,
   OPP_STATUS_TABS,
 } from "./shared.js";
@@ -140,7 +142,7 @@ export function renderOpportunityExplorer(container, store, uiState, callbacks) 
     } else {
       const list = el("div", "sh-opp-list");
       for (const opp of filtered) {
-        list.appendChild(renderOppCard(opp, today, store, uiState, renderListHost, { usedHours, capHours }));
+        list.appendChild(renderOppCard(opp, today, store, uiState, renderListHost, { usedHours, capHours }, callbacks));
       }
       listHost.appendChild(list);
     }
@@ -222,13 +224,17 @@ export function renderOpportunityExplorer(container, store, uiState, callbacks) 
   container.appendChild(root);
 }
 
-function renderOppCard(opp, today, store, uiState, rerenderList, budgetCtx) {
+function renderOppCard(opp, today, store, uiState, rerenderList, budgetCtx, callbacks) {
+  const rerenderView = () => {
+    if (typeof callbacks?.rerender === "function") {
+      callbacks.rerender();
+    } else {
+      rerenderList();
+    }
+  };
   const expanded = uiState.expandedOppId === opp.id;
   const user = opp.user || {};
-  const hasCustomWh = typeof user.custom_weekly_hours === "number" && user.custom_weekly_hours >= 0;
-  const wh = hasCustomWh
-    ? `${user.custom_weekly_hours}h/周（自定）`
-    : (Array.isArray(opp.weekly_hours) ? `${opp.weekly_hours[0]}—${opp.weekly_hours[1]}h/周` : "待核");
+  const wh = formatOppWeeklyHours(opp, { fallback: "待核" });
   const cost = typeof opp.max_cny === "number" ? `≤${opp.max_cny}元` : "费用待核";
   const unretiredExpired = (opp.status === "inbox" || opp.status === "saved") && isOppDeadlineExpired(opp, today);
 
@@ -273,26 +279,41 @@ function renderOppCard(opp, today, store, uiState, rerenderList, budgetCtx) {
     addBtn(
       adoptBudgetWarn ? "采纳（超预算）" : "采纳推进",
       adoptBudgetWarn ? "sh-btn-ochre" : "sh-btn-primary",
-      () => {
+      async () => {
         if (adoptBudgetWarn) {
           uiState.expConfirmAdoptId = uiState.expConfirmAdoptId === opp.id ? null : opp.id;
           rerenderList();
           return;
         }
-        uiState.expConfirmAdoptId = null;
-        store.actOnOpportunity(opp.id, "adopt");
+        await runOpportunityAction(store, opp.id, "adopt", {}, {
+          onSuccess: () => {
+            const hadConfirm = uiState.expConfirmAdoptId != null;
+            uiState.expConfirmAdoptId = null;
+            if (hadConfirm) rerenderView();
+          },
+        });
       }
     );
   }
   if (opp.status === "inbox") {
-    addBtn("收藏待定", "sh-btn-ghost", () => {
-      if (uiState.expConfirmAdoptId === opp.id) uiState.expConfirmAdoptId = null;
-      store.actOnOpportunity(opp.id, "save");
+    addBtn("收藏待定", "sh-btn-ghost", async () => {
+      await runOpportunityAction(store, opp.id, "save", {}, {
+        onSuccess: () => {
+          if (uiState.expConfirmAdoptId === opp.id) {
+            uiState.expConfirmAdoptId = null;
+            rerenderView();
+          }
+        },
+      });
     });
   }
   if (opp.status === "active") {
-    addBtn("标已完成", "sh-btn-pine", () => store.actOnOpportunity(opp.id, "complete"));
-    addBtn("退回收藏", "sh-btn-ghost", () => store.actOnOpportunity(opp.id, "save"));
+    addBtn("标已完成", "sh-btn-pine", async () => {
+      await runOpportunityAction(store, opp.id, "complete");
+    });
+    addBtn("退回收藏", "sh-btn-ghost", async () => {
+      await runOpportunityAction(store, opp.id, "save");
+    });
   }
   if (opp.status !== "dismissed" && opp.status !== "expired" && opp.status !== "completed") {
     addBtn("去除", "sh-btn-danger", () => {
@@ -301,7 +322,9 @@ function renderOppCard(opp, today, store, uiState, rerenderList, budgetCtx) {
     });
   }
   if (opp.status === "dismissed" || opp.status === "completed") {
-    addBtn("恢复至待分诊", "sh-btn-ghost", () => store.actOnOpportunity(opp.id, "restore"));
+    addBtn("恢复至待分诊", "sh-btn-ghost", async () => {
+      await runOpportunityAction(store, opp.id, "restore");
+    });
   }
   addBtn(expanded ? "收起详情" : "详情与备注", "sh-btn-ghost", () => {
     uiState.expandedOppId = expanded ? null : opp.id;
@@ -322,9 +345,14 @@ function renderOppCard(opp, today, store, uiState, rerenderList, budgetCtx) {
     const cBtns = el("div", "sh-btn-row");
     const yesBtn = el("button", "sh-btn sh-btn-ochre sh-btn-sm", "仍要采纳");
     yesBtn.type = "button";
-    yesBtn.addEventListener("click", () => {
-      uiState.expConfirmAdoptId = null;
-      store.actOnOpportunity(opp.id, "adopt");
+    yesBtn.addEventListener("click", async () => {
+      await runOpportunityAction(store, opp.id, "adopt", {}, {
+        onSuccess: () => {
+          const hadConfirm = uiState.expConfirmAdoptId != null;
+          uiState.expConfirmAdoptId = null;
+          if (hadConfirm) rerenderView();
+        },
+      });
     });
     const noBtn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", "取消");
     noBtn.type = "button";
@@ -345,9 +373,14 @@ function renderOppCard(opp, today, store, uiState, rerenderList, budgetCtx) {
     for (const r of DISMISS_REASONS) {
       const c = el("button", "sh-chip-btn", escapeHtml(r));
       c.type = "button";
-      c.addEventListener("click", () => {
-        uiState.expDismissId = null;
-        store.actOnOpportunity(opp.id, "dismiss", { reason: r });
+      c.addEventListener("click", async () => {
+        await runOpportunityAction(store, opp.id, "dismiss", { reason: r }, {
+          onSuccess: () => {
+            const hadDismiss = uiState.expDismissId != null;
+            uiState.expDismissId = null;
+            if (hadDismiss) rerenderView();
+          },
+        });
       });
       rw.appendChild(c);
     }
@@ -385,7 +418,7 @@ function renderOppCard(opp, today, store, uiState, rerenderList, budgetCtx) {
 
     const saveMeta = el("button", "sh-btn sh-btn-primary sh-btn-sm", "保存备注");
     saveMeta.type = "button";
-    saveMeta.addEventListener("click", () => {
+    saveMeta.addEventListener("click", async () => {
       if (whIn.validity?.badInput) {
         errEl.textContent = "自定周工时须为 0 至 20 之间的数字";
         errEl.style.display = "";
@@ -404,11 +437,24 @@ function renderOppCard(opp, today, store, uiState, rerenderList, budgetCtx) {
         }
         customHours = round1(num);
       }
-      errEl.style.display = "none";
-      store.actOnOpportunity(opp.id, "update-meta", {
-        note: noteIn.value.trim(),
-        custom_weekly_hours: customHours,
-      });
+      await runOpportunityAction(
+        store,
+        opp.id,
+        "update-meta",
+        {
+          note: noteIn.value.trim(),
+          custom_weekly_hours: customHours,
+        },
+        {
+          onSuccess: () => {
+            errEl.style.display = "none";
+          },
+          onFailure: ({ failMessage }) => {
+            errEl.textContent = failMessage;
+            errEl.style.display = "";
+          },
+        }
+      );
     });
 
     metaForm.appendChild(whIn);
