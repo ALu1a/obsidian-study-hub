@@ -34,7 +34,7 @@
 
 ## 开发与构建
 
-环境要求：Node.js >= 18（无需安装任何 npm 依赖）。
+环境要求：Node.js >= 22.15（无需安装任何 npm 依赖；单测使用 `node:module` 的 `registerHooks`）。
 
 ```bash
 # 运行全部单元测试（含核心逻辑、数据层、打包产物与移动端红线校验）
@@ -49,7 +49,7 @@ npm run check
 
 ## CI 与 PR 校验
 
-仓库已配置 [GitHub Actions CI](.github/workflows/ci.yml)，在每次向 `main` 提交 PR 或推送时自动在 Node 20 与 Node 22 环境下运行 `npm run check`：
+仓库已配置 [GitHub Actions CI](.github/workflows/ci.yml)，在每次向 `main` 提交 PR 或推送时自动在 Node 22 与 Node 24 环境下运行 `npm run check`：
 
 - 核心纯函数与数据层集成单测（`tests/core.test.mjs`、`tests/store.test.mjs`）
 - 打包产物加载与插件类导出冒烟测试（`tests/bundle.test.mjs`）
