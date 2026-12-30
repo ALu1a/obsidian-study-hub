@@ -155,7 +155,7 @@ export class StudyHubStore {
       insights: null,
       reports: [],
       archivedReports: [],
-      undoEntry: null, // { label, undoFn }
+      undoEntry: null,
       clozeMode: false,
       mockTimer: { active: false },
       readFailedPaths: {},
