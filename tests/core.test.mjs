@@ -425,7 +425,7 @@ test("buildCalendarEvents merges exams, homeworks, and non-expired active/saved 
   assert.equal(acadOnly.length, 3);
 });
 
-test("opportunity triage state machine, upper-bound weekly hours & undo snapshot restoration", () => {
+test("opportunity triage state machine & weekly hours snapshot transitions", () => {
   const opps = [
     { id: "opp-a", name: "竞赛A", status: "inbox", weekly_hours: [2.5, 4], user: {} },
     { id: "opp-b", name: "微项目B", status: "active", weekly_hours: [1.5, 2], user: {} },
