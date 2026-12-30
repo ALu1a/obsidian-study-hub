@@ -12,9 +12,6 @@ export function formatYMD(dt) {
 }
 
 export function localIsoNow(now = new Date()) {
-  const y = now.getFullYear();
-  const mo = String(now.getMonth() + 1).padStart(2, "0");
-  const d = String(now.getDate()).padStart(2, "0");
   const h = String(now.getHours()).padStart(2, "0");
   const mi = String(now.getMinutes()).padStart(2, "0");
   const s = String(now.getSeconds()).padStart(2, "0");
@@ -23,7 +20,7 @@ export function localIsoNow(now = new Date()) {
   const absMin = Math.abs(offsetMin);
   const oh = String(Math.floor(absMin / 60)).padStart(2, "0");
   const om = String(absMin % 60).padStart(2, "0");
-  return `${y}-${mo}-${d}T${h}:${mi}:${s}${sign}${oh}:${om}`;
+  return `${formatYMD(now)}T${h}:${mi}:${s}${sign}${oh}:${om}`;
 }
 
 export function getMockElapsedSec(mt, nowMs = Date.now()) {
@@ -124,11 +121,11 @@ export function isExamFinished(examDate, examTime = "", now = new Date()) {
 }
 
 // ============================================================================
-// 2. 题库与模拟卷确定性解析器（兼容全部 4 门课的 3 种真实 Markdown 写法）
+// 2. 题库与模拟卷确定性解析器
 // ============================================================================
 
 function detectPriority(text) {
-  if (/🔥|必考|口述必考|★★★/.test(text)) return "must";
+  if (/🔥|必考|★★★/.test(text)) return "must";
   if (/⭐|高频|口述重点|★★/.test(text)) return "high";
   return "normal";
 }
@@ -247,7 +244,7 @@ export function parseQuestionBank(markdown, courseName = "") {
     }
 
     // Section sub-heading like "### A. 置顶必考..." (non-question heading)
-    if (/^###\s+/.test(line) && !Q_HEAD_MD.test(line)) {
+    if (/^###\s+/.test(line)) {
       flush();
       continue;
     }
@@ -295,19 +292,19 @@ export function parseMockExamMeta(markdown) {
 // ============================================================================
 
 const DELIVERY_TAG_PATTERNS = [
-  { re: /待手写与手绘|手绘/, label: "含手绘", tone: "indigo" },
+  { re: /手绘/, label: "含手绘", tone: "indigo" },
   { re: /待手写|手写提交/, label: "待手写", tone: "ochre" },
-  { re: /分开定装|定装/, label: "定装", tone: "muted" },
+  { re: /定装/, label: "定装", tone: "muted" },
   { re: /待补数据|实验未完成/, label: "待补数据", tone: "cinnabar" },
   { re: /考前交|考场收/, label: "考前交", tone: "accent" },
   { re: /SVG/i, label: "含SVG", tone: "indigo" },
 ];
 
-export function extractDeliveryBadges(note) {
+function extractDeliveryBadges(note) {
   const badges = [];
   const text = String(note || "");
   for (const rule of DELIVERY_TAG_PATTERNS) {
-    if (rule.re.test(text) && !badges.some(b => b.label === rule.label)) {
+    if (rule.re.test(text)) {
       badges.push({ label: rule.label, tone: rule.tone });
     }
   }
@@ -342,7 +339,7 @@ function splitCleanLines(text) {
   return { meta, lines: clean.replace(/\r\n/g, "\n").split("\n") };
 }
 
-export function parseHomeworkLine(line, lineIndex, section) {
+function parseHomeworkLine(line, lineIndex, section) {
   const m = line.match(/^(-\s+\[)([ xX])(\]\s+)(.+)$/);
   if (!m) return null;
   const completed = m[2].toLowerCase() === "x";
@@ -435,7 +432,7 @@ export function parseHomeworkIndex(markdown) {
       else done.push(item);
     }
   }
-  return { todo, done, all: [...todo, ...done] };
+  return { todo, done };
 }
 
 function findHeadingRange(lines, headingRe) {
@@ -474,7 +471,29 @@ function ensureHeadingSection(lines, headingRe, headingTitle) {
     }
     lines.push(headingTitle);
   }
-  return lines;
+}
+
+function findUniqueLineIndex(lines, rawLine) {
+  const matches = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i] === rawLine) matches.push(i);
+  }
+  if (matches.length === 1) return { idx: matches[0] };
+  if (matches.length >= 2) return { idx: -1, error: "ambiguous" };
+  return { idx: -1, error: "not_found" };
+}
+
+function targetErrorResult(markdown, error) {
+  return {
+    changed: false,
+    error: error === "ambiguous" ? "ambiguous" : "未找到目标任务行，可能已被外部修改",
+    content: markdown,
+  };
+}
+
+function appendDoneDate(line, date) {
+  if (/✅\s*\d{4}-\d{2}-\d{2}/.test(line)) return line;
+  return `${line.trimEnd()} ✅ ${date}`;
 }
 
 function resolveTargetLineIndex(lines, target) {
@@ -487,34 +506,18 @@ function resolveTargetLineIndex(lines, target) {
     if (Number.isInteger(lineIndex) && lineIndex >= 0 && lineIndex < lines.length && lines[lineIndex] === rawLine) {
       return { idx: lineIndex };
     }
-    const matches = [];
-    for (let i = 0; i < lines.length; i++) {
-      if (lines[i] === rawLine) matches.push(i);
-    }
-    if (matches.length === 1) return { idx: matches[0] };
-    if (matches.length >= 2) return { idx: -1, error: "ambiguous" };
-    return { idx: -1, error: "not_found" };
+    return findUniqueLineIndex(lines, rawLine);
   }
   const targetStr = typeof target === "string" ? target : "";
   if (!isTopTask(targetStr)) return { idx: -1, error: "not_found" };
-  const matches = [];
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i] === targetStr) matches.push(i);
-  }
-  if (matches.length === 1) return { idx: matches[0] };
-  if (matches.length >= 2) return { idx: -1, error: "ambiguous" };
-  return { idx: -1, error: "not_found" };
+  return findUniqueLineIndex(lines, targetStr);
 }
 
 export function toggleHomeworkInMd(markdown, target, markDone, dateStr = todayYMD(), restoreDoneDate = null) {
   const { meta, lines } = splitCleanLines(markdown);
   const resolved = resolveTargetLineIndex(lines, target);
   if (resolved.idx === -1) {
-    return {
-      changed: false,
-      error: resolved.error === "ambiguous" ? "ambiguous" : "未找到目标任务行，可能已被外部修改",
-      content: markdown,
-    };
+    return targetErrorResult(markdown, resolved.error);
   }
   const idx = resolved.idx;
 
@@ -525,9 +528,7 @@ export function toggleHomeworkInMd(markdown, target, markDone, dateStr = todayYM
   if (markDone) {
     updatedLine = updatedLine.replace(/^(-\s+\[)[ xX](\])/, "$1x$2");
     const effectiveDate = isValidYmdDate(restoreDoneDate) ? restoreDoneDate : dateStr;
-    if (!/✅\s*\d{4}-\d{2}-\d{2}/.test(updatedLine)) {
-      updatedLine = `${updatedLine.trimEnd()} ✅ ${effectiveDate}`;
-    }
+    updatedLine = appendDoneDate(updatedLine, effectiveDate);
   } else {
     updatedLine = updatedLine.replace(/^(-\s+\[)[ xX](\])/, "$1 $2");
     updatedLine = updatedLine.replace(/\s*✅\s*\d{4}-\d{2}-\d{2}/g, "").trimEnd();
@@ -554,10 +555,7 @@ export function tidyCompletedInMd(markdown, dateStr = todayYMD()) {
   for (let i = todoRange.end - 1; i > todoRange.start; i--) {
     if (/^-\s+\[[xX]\]\s+/.test(lines[i])) {
       const oldLine = lines[i];
-      let ln = oldLine.trimEnd();
-      if (!/✅\s*\d{4}-\d{2}-\d{2}/.test(ln)) {
-        ln = `${ln} ✅ ${dateStr}`;
-      }
+      const ln = appendDoneDate(oldLine.trimEnd(), dateStr);
       toMove.unshift(ln);
       moved.unshift({ oldLine, newLine: ln });
       lines.splice(i, 1);
@@ -636,11 +634,7 @@ export function updateHomeworkDueInMd(markdown, target, newDue) {
   const { meta, lines } = splitCleanLines(markdown);
   const resolved = resolveTargetLineIndex(lines, target);
   if (resolved.idx === -1) {
-    return {
-      changed: false,
-      error: resolved.error === "ambiguous" ? "ambiguous" : "未找到目标任务行，可能已被外部修改",
-      content: markdown,
-    };
+    return targetErrorResult(markdown, resolved.error);
   }
   const idx = resolved.idx;
   if (isClear) {
@@ -656,8 +650,6 @@ export function updateHomeworkDueInMd(markdown, target, newDue) {
   return {
     changed: true,
     content: restoreEolAndBom(lines.join("\n"), meta),
-    newLine: lines[idx],
-    newLineIndex: idx,
   };
 }
 
@@ -732,17 +724,21 @@ export function buildCalendarEvents(exams, homeworks, opportunities, options = {
 // 5. 机会分诊状态机 & 周工时计算（纯函数）
 // ============================================================================
 
+function isNonNegativeFiniteNumber(x) {
+  return typeof x === "number" && Number.isFinite(x) && x >= 0;
+}
+
 export function computeActiveWeeklyHours(opportunities) {
   let sum = 0;
   for (const opp of opportunities || []) {
     if (opp.status !== "active") continue;
     const custom = opp.user && opp.user.custom_weekly_hours;
-    if (typeof custom === "number" && Number.isFinite(custom) && custom >= 0) {
+    if (isNonNegativeFiniteNumber(custom)) {
       sum += custom;
     } else if (Array.isArray(opp.weekly_hours)) {
       const hi = typeof opp.weekly_hours[1] === "number" ? opp.weekly_hours[1] : opp.weekly_hours[0];
-      if (typeof hi === "number" && Number.isFinite(hi) && hi >= 0) sum += hi;
-    } else if (typeof opp.weekly_hours === "number" && Number.isFinite(opp.weekly_hours) && opp.weekly_hours >= 0) {
+      if (isNonNegativeFiniteNumber(hi)) sum += hi;
+    } else if (isNonNegativeFiniteNumber(opp.weekly_hours)) {
       sum += opp.weekly_hours;
     }
   }
@@ -781,10 +777,7 @@ export function applyOpportunityAction(opportunities, oppId, action, extra = {},
     if (typeof extra.note === "string") target.user.note = extra.note;
     if (
       extra.custom_weekly_hours === null ||
-      (typeof extra.custom_weekly_hours === "number" &&
-        Number.isFinite(extra.custom_weekly_hours) &&
-        extra.custom_weekly_hours >= 0 &&
-        extra.custom_weekly_hours <= 20)
+      (isNonNegativeFiniteNumber(extra.custom_weekly_hours) && extra.custom_weekly_hours <= 20)
     ) {
       target.user.custom_weekly_hours = extra.custom_weekly_hours;
     }
@@ -794,9 +787,4 @@ export function applyOpportunityAction(opportunities, oppId, action, extra = {},
   }
 
   return { changed: true, opportunities: next, prevSnapshot };
-}
-
-export function restoreOpportunitySnapshot(opportunities, prevSnapshot) {
-  if (!prevSnapshot) return opportunities;
-  return opportunities.map(o => (o.id === prevSnapshot.id ? JSON.parse(JSON.stringify(prevSnapshot)) : o));
 }
