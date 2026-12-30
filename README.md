@@ -34,7 +34,7 @@
 
 ## 开发与构建
 
-环境要求：Node.js >= 22.15（无需安装任何 npm 依赖；单测使用 `node:module` 的 `registerHooks`）。
+环境要求：Node.js >= 22.15（无需安装任何 npm 依赖；单测使用 Node 内置的 `node:test`）。
 
 ```bash
 # 运行全部单元测试（含核心逻辑、数据层、打包产物与移动端红线校验）

@@ -1,8 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
 
-// Intercept `import { Notice } from "obsidian"` in store.js cleanly in Node.js without npm deps
 const notices = [];
 class MockNotice {
   constructor(message, timeout) {
@@ -10,19 +8,6 @@ class MockNotice {
   }
 }
 globalThis.Notice = MockNotice;
-globalThis.__studyHubTestNotices = notices;
-
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === "obsidian") {
-      return {
-        shortCircuit: true,
-        url: "data:text/javascript,export const Notice = globalThis.__studyHubTestNotices ? class Notice { constructor(m, t) { globalThis.__studyHubTestNotices.push({ message: String(m), timeout: t }); } } : class Notice {};",
-      };
-    }
-    return nextResolve(specifier, context);
-  },
-});
 
 const { StudyHubStore } = await import("../src/store.js");
 const { todayYMD } = await import("../src/core.js");
@@ -39,9 +24,7 @@ function createMockObsidianApp(initialFiles = {}, initialFrontmatter = {}) {
   }
 
   const hooks = {
-    onRead: null,       // async (path, raw) => raw
-    onWrite: null,      // async (path, content) => void
-    onCachedRead: null, // async (path, raw) => raw
+    onRead: null,
   };
 
   const makeFile = (p) => {
@@ -53,9 +36,6 @@ function createMockObsidianApp(initialFiles = {}, initialFrontmatter = {}) {
       stat: { mtime: mtimes.get(p) || 1 },
     };
   };
-
-  const openedLinks = [];
-  const openedTabs = [];
 
   const app = {
     vault: {
@@ -69,7 +49,6 @@ function createMockObsidianApp(initialFiles = {}, initialFrontmatter = {}) {
           return hooks.onRead ? await hooks.onRead(p, raw) : raw;
         },
         async write(p, content) {
-          if (hooks.onWrite) await hooks.onWrite(p, content);
           files.set(p, content);
           mtimes.set(p, ++clock);
         },
@@ -91,11 +70,9 @@ function createMockObsidianApp(initialFiles = {}, initialFrontmatter = {}) {
       },
       async cachedRead(f) {
         if (!files.has(f.path)) throw new Error(`ENOENT: ${f.path}`);
-        const raw = files.get(f.path);
-        return hooks.onCachedRead ? await hooks.onCachedRead(f.path, raw) : raw;
+        return files.get(f.path);
       },
       async modify(f, content) {
-        if (hooks.onWrite) await hooks.onWrite(f.path, content);
         files.set(f.path, content);
         mtimes.set(f.path, ++clock);
       },
@@ -106,21 +83,9 @@ function createMockObsidianApp(initialFiles = {}, initialFrontmatter = {}) {
         return fm ? { frontmatter: fm } : null;
       },
     },
-    workspace: {
-      openLinkText(p, source, newLeaf) {
-        openedLinks.push({ path: p, source, newLeaf });
-      },
-      getLeaf(type) {
-        return {
-          async openFile(f) {
-            openedTabs.push({ type, path: f.path });
-          },
-        };
-      },
-    },
   };
 
-  return { app, files, frontmatters, hooks, openedLinks, openedTabs };
+  return { app, files, frontmatters, hooks };
 }
 
 function clearNotices() {
@@ -421,10 +386,12 @@ test("targeted Undo inverse ops, clearUndo on intervening writes, and abort on e
   await store.actOnOpportunity("opp-1", "save");
   assert.ok(store.state.undoEntry);
   const emitsBeforeClear = mainEmits;
+  const undoBefore = undoEmits;
   await store.addHomework({ course: "离散数学", title: "新待办", due: "2027-01-02" });
   assert.equal(store.state.undoEntry, null, "intervening write must clear stale Undo");
   // clearUndo itself should notify undo channel rather than forcing extra full renders
-  assert.ok(mainEmits >= emitsBeforeClear);
+  assert.equal(mainEmits, emitsBeforeClear + 1, "addHomework must emit exactly one state change");
+  assert.equal(undoEmits, undoBefore + 1, "clearUndo must notify the undo channel once");
 });
 
 test("mockTimer persistence via persistence.loadData/saveData and null-persistence fallback", async (t) => {
