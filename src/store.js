@@ -194,6 +194,15 @@ export class StudyHubStore {
     }
   }
 
+  _applyReadErrorChanges({ cleared = [], errors = [] } = {}) {
+    for (const path of cleared) {
+      this._clearReadError(path);
+    }
+    for (const { path, error } of errors) {
+      this._recordReadError(path, error);
+    }
+  }
+
   _clearReadError(path) {
     if (this.state.readFailedPaths && path in this.state.readFailedPaths) {
       const next = { ...this.state.readFailedPaths };
@@ -400,24 +409,33 @@ export class StudyHubStore {
   }
 
   async _persistMockTimer() {
-    if (!this.persistence || typeof this.persistence.saveData !== "function") return;
+    if (!this.persistence || typeof this.persistence.saveData !== "function") return false;
     const snapshot = { ...this.state.mockTimer };
-    await this._enqueueWrite("__plugin_data__", async () => {
+    return await this._enqueueWrite("__plugin_data__", async () => {
       let prev = {};
       if (typeof this.persistence.loadData === "function") {
+        let loaded;
         try {
-          const loaded = await this.persistence.loadData();
-          if (loaded && typeof loaded === "object" && !Array.isArray(loaded)) {
-            prev = loaded;
+          loaded = await this.persistence.loadData();
+        } catch (e) {
+          console.warn("[study-hub] loadData failed before saving mockTimer:", e);
+          this._notify("读取插件数据失败，已取消保存计时状态", 5000);
+          return false;
+        }
+        if (loaded !== null && loaded !== undefined) {
+          if (typeof loaded !== "object" || Array.isArray(loaded)) {
+            console.warn("[study-hub] loadData returned non-object before saving mockTimer:", loaded);
+            this._notify("读取插件数据失败，已取消保存计时状态", 5000);
+            return false;
           }
-        } catch (_) {
-          // ignore
+          prev = loaded;
         }
       }
       await this.persistence.saveData({
         ...prev,
         mockTimer: snapshot,
       });
+      return true;
     });
   }
 
@@ -449,19 +467,24 @@ export class StudyHubStore {
     ]);
     if (gen !== this._refreshGen) return false;
 
+    this._applyReadErrorChanges(hwRes);
+    this._applyReadErrorChanges(spRes);
+    this._applyReadErrorChanges(oppRes);
+
     this.state.today = today;
     this.state.homeworks = hwRes.homeworks;
     this.state.hwLoadError = hwRes.hwLoadError;
-    this.state.studyProgress = spRes;
+    this.state.studyProgress = spRes.studyProgress;
     this.state.opportunities = oppRes.opportunities;
     this.state.preferences = oppRes.preferences;
     this.state.profileSnapshot = oppRes.profileSnapshot;
     this.state.insights = oppRes.insights;
 
-    const courses = await this._computeCourses();
+    const courseRes = await this._computeCourses();
     if (gen !== this._refreshGen) return false;
 
-    this.state.courses = courses;
+    this._applyReadErrorChanges(courseRes);
+    this.state.courses = courseRes.courses;
     this._loadReportsList();
     this.state.loaded = true;
     this.emit();
@@ -472,46 +495,67 @@ export class StudyHubStore {
     const f = this.app.vault.getAbstractFileByPath(PATHS.hwIndex);
     if (!f || typeof f.stat === "undefined") {
       const empty = { todo: [], done: [] };
+      const cleared = [PATHS.hwIndex];
+      const errors = [];
       if (commit) {
+        this._clearReadError(PATHS.hwIndex);
         this.state.homeworks = empty;
         this.state.hwLoadError = true;
       }
-      return { homeworks: empty, hwLoadError: true };
+      return { homeworks: empty, hwLoadError: true, cleared, errors };
     }
     try {
       const md = await this.app.vault.cachedRead(f);
-      this._clearReadError(PATHS.hwIndex);
       const parsed = parseHomeworkIndex(md);
+      const cleared = [PATHS.hwIndex];
+      const errors = [];
       if (commit) {
+        this._clearReadError(PATHS.hwIndex);
         this.state.homeworks = parsed;
         this.state.hwLoadError = false;
       }
-      return { homeworks: parsed, hwLoadError: false };
+      return { homeworks: parsed, hwLoadError: false, cleared, errors };
     } catch (e) {
       console.warn("[study-hub] loadHomeworks failed:", e);
-      this._recordReadError(PATHS.hwIndex, e?.message || String(e));
+      const errMsg = e?.message || String(e);
+      const cleared = [];
+      const errors = [{ path: PATHS.hwIndex, error: errMsg }];
       if (commit) {
+        this._recordReadError(PATHS.hwIndex, errMsg);
         this.state.hwLoadError = true;
       }
-      return { homeworks: this.state.homeworks, hwLoadError: true };
+      return { homeworks: this.state.homeworks, hwLoadError: true, cleared, errors };
     }
   }
 
   async _loadStudyProgress(commit = true) {
     const res = await this._readJson(PATHS.studyProgressFile);
     if (res.status === "ok") {
-      this._clearReadError(PATHS.studyProgressFile);
       const data = normalizeStudyProgress(res.data);
-      if (commit) this.state.studyProgress = data;
-      return data;
+      const cleared = [PATHS.studyProgressFile];
+      const errors = [];
+      if (commit) {
+        this._clearReadError(PATHS.studyProgressFile);
+        this.state.studyProgress = data;
+      }
+      return { studyProgress: data, cleared, errors };
     }
     if (res.status === "missing") {
       const empty = createEmptyProgress();
-      if (commit) this.state.studyProgress = empty;
-      return empty;
+      const cleared = [PATHS.studyProgressFile];
+      const errors = [];
+      if (commit) {
+        this._clearReadError(PATHS.studyProgressFile);
+        this.state.studyProgress = empty;
+      }
+      return { studyProgress: empty, cleared, errors };
     }
-    this._recordReadError(PATHS.studyProgressFile, res.error);
-    return this.state.studyProgress;
+    const cleared = [];
+    const errors = [{ path: PATHS.studyProgressFile, error: res.error }];
+    if (commit) {
+      this._recordReadError(PATHS.studyProgressFile, res.error);
+    }
+    return { studyProgress: this.state.studyProgress, cleared, errors };
   }
 
   async _loadOpportunityData(commit = true) {
@@ -522,53 +566,61 @@ export class StudyHubStore {
       this._readJson(PATHS.insightFile),
     ]);
 
+    const cleared = [];
+    const errors = [];
+
     let opportunities = this.state.opportunities;
     if (oppRes.status === "ok") {
-      this._clearReadError(PATHS.oppFile);
+      cleared.push(PATHS.oppFile);
       opportunities = Array.isArray(oppRes.data.opportunities) ? oppRes.data.opportunities : [];
     } else if (oppRes.status === "missing") {
+      cleared.push(PATHS.oppFile);
       opportunities = [];
     } else {
-      this._recordReadError(PATHS.oppFile, oppRes.error);
+      errors.push({ path: PATHS.oppFile, error: oppRes.error });
     }
 
     let preferences = this.state.preferences;
     if (prefRes.status === "ok") {
-      this._clearReadError(PATHS.prefFile);
+      cleared.push(PATHS.prefFile);
       preferences = { ...DEFAULT_PREFS, ...prefRes.data };
     } else if (prefRes.status === "missing") {
+      cleared.push(PATHS.prefFile);
       preferences = { ...DEFAULT_PREFS };
     } else {
-      this._recordReadError(PATHS.prefFile, prefRes.error);
+      errors.push({ path: PATHS.prefFile, error: prefRes.error });
     }
 
     let profileSnapshot = this.state.profileSnapshot;
     if (snapRes.status === "ok") {
-      this._clearReadError(PATHS.snapFile);
+      cleared.push(PATHS.snapFile);
       profileSnapshot = snapRes.data;
     } else if (snapRes.status === "missing") {
+      cleared.push(PATHS.snapFile);
       profileSnapshot = null;
     } else {
-      this._recordReadError(PATHS.snapFile, snapRes.error);
+      errors.push({ path: PATHS.snapFile, error: snapRes.error });
     }
 
     let insights = this.state.insights;
     if (insRes.status === "ok") {
-      this._clearReadError(PATHS.insightFile);
+      cleared.push(PATHS.insightFile);
       insights = insRes.data;
     } else if (insRes.status === "missing") {
+      cleared.push(PATHS.insightFile);
       insights = null;
     } else {
-      this._recordReadError(PATHS.insightFile, insRes.error);
+      errors.push({ path: PATHS.insightFile, error: insRes.error });
     }
 
     if (commit) {
+      this._applyReadErrorChanges({ cleared, errors });
       this.state.opportunities = opportunities;
       this.state.preferences = preferences;
       this.state.profileSnapshot = profileSnapshot;
       this.state.insights = insights;
     }
-    return { opportunities, preferences, profileSnapshot, insights };
+    return { opportunities, preferences, profileSnapshot, insights, cleared, errors };
   }
 
   _loadReportsList() {
@@ -604,6 +656,8 @@ export class StudyHubStore {
     const progressMap = this.state.studyProgress.questions || {};
 
     const courses = [];
+    const cleared = [];
+    const errors = [];
     for (const f of courseFiles) {
       const folder = f.path.slice(0, f.path.lastIndexOf("/"));
       const folderName = folder.split("/")[1];
@@ -624,14 +678,20 @@ export class StudyHubStore {
 
       let qStats = { total: 0, must: 0, mastered: 0, fuzzy: 0, wrong: 0 };
       if (questionBank) {
-        const qs = await this.getQuestionsForCourse(courseKey, questionBank.path);
-        qStats.total = qs.length;
-        for (const q of qs) {
-          if (q.priority === "must") qStats.must++;
-          const st = progressMap[q.id]?.state;
-          if (st === "mastered") qStats.mastered++;
-          else if (st === "fuzzy") qStats.fuzzy++;
-          else if (st === "wrong") qStats.wrong++;
+        try {
+          const qs = await this.getQuestionsForCourse(courseKey, questionBank.path);
+          cleared.push(questionBank.path);
+          qStats.total = qs.length;
+          for (const q of qs) {
+            if (q.priority === "must") qStats.must++;
+            const st = progressMap[q.id]?.state;
+            if (st === "mastered") qStats.mastered++;
+            else if (st === "fuzzy") qStats.fuzzy++;
+            else if (st === "wrong") qStats.wrong++;
+          }
+        } catch (e) {
+          console.warn("[study-hub] load question bank failed:", questionBank.path, e);
+          errors.push({ path: questionBank.path, error: e?.message || String(e) });
         }
       }
 
@@ -666,11 +726,13 @@ export class StudyHubStore {
         (a.examDate || "9999-99-99").localeCompare(b.examDate || "9999-99-99") ||
         a.course.localeCompare(b.course)
     );
-    return courses;
+    return { courses, cleared, errors };
   }
 
   async _loadCourses() {
-    this.state.courses = await this._computeCourses();
+    const courseRes = await this._computeCourses();
+    this._applyReadErrorChanges(courseRes);
+    this.state.courses = courseRes.courses;
   }
 
   async getQuestionsForCourse(courseName, path) {
