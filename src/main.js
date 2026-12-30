@@ -659,9 +659,10 @@ export default class StudyHubPlugin extends Plugin {
     }
 
     const nextExam = state.courses.find(c => c.examDate && !c.examPassed);
+    const hasScheduledExam = state.courses.some(c => Boolean(c.examDate));
     const examPart = nextExam
       ? `考:${diffDays(nextExam.examDate, state.today)}天`
-      : "考:完";
+      : (hasScheduledExam ? "考:完" : "考:待定");
     const hwCnt = state.homeworks.todo.filter(h => !h.completed).length;
     const inboxCnt = state.opportunities.filter(o => o.status === "inbox").length;
     const activeCnt = state.opportunities.filter(o => o.status === "active").length;

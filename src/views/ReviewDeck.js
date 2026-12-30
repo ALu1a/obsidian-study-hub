@@ -134,7 +134,16 @@ function renderCourseCard(c, today, store, uiState, callbacks) {
   const pct = qs.total ? Math.round((qs.mastered / qs.total) * 100) : 0;
 
   let statusPill = "";
-  if (c.canArchive) {
+  const isExamPassed = Boolean(c.examDate && c.examPassed);
+  if (!c.examDate) {
+    if (c.canArchive) {
+      statusPill = `<span class="sh-pill sh-pill-pine">无考期 · 可封存归档</span>`;
+    } else if (c.pendingHwCount > 0) {
+      statusPill = `<span class="sh-pill sh-pill-ochre">无考期 · 尚有 ${c.pendingHwCount} 项作业待交</span>`;
+    } else {
+      statusPill = `<span class="sh-pill sh-pill-muted">无考期</span>`;
+    }
+  } else if (c.canArchive) {
     statusPill = `<span class="sh-pill sh-pill-pine">已考完 · 作业清零（可封存归档）</span>`;
   } else if (c.examPassed) {
     statusPill = `<span class="sh-pill sh-pill-ochre">已考完 · 尚有 ${c.pendingHwCount} 项作业待交</span>`;
@@ -146,7 +155,7 @@ function renderCourseCard(c, today, store, uiState, callbacks) {
     statusPill = `<span class="sh-pill sh-pill-muted">考期待定</span>`;
   }
 
-  const card = el("article", `sh-card sh-course-card ${c.examPassed ? "is-passed" : ""}`);
+  const card = el("article", `sh-card sh-course-card ${isExamPassed ? "is-passed" : ""}`);
   card.innerHTML = `
     <div class="sh-card-head">
       <div class="sh-course-name">${escapeHtml(c.displayName || c.course)}</div>
