@@ -99,8 +99,30 @@ export function diffDays(targetYMD, baseYMD = todayYMD()) {
 
 export function normalizeDateStr(val) {
   if (!val) return null;
+  if (val instanceof Date) {
+    if (Number.isNaN(val.getTime())) return null;
+    if (
+      val.getUTCHours() === 0 &&
+      val.getUTCMinutes() === 0 &&
+      val.getUTCSeconds() === 0 &&
+      val.getUTCMilliseconds() === 0
+    ) {
+      const y = val.getUTCFullYear();
+      const mo = String(val.getUTCMonth() + 1).padStart(2, "0");
+      const d = String(val.getUTCDate()).padStart(2, "0");
+      return `${y}-${mo}-${d}`;
+    }
+    return formatYMD(val);
+  }
   if (typeof val === "object" && typeof val.toFormat === "function") {
-    return val.toFormat("yyyy-MM-dd");
+    if (val.isValid === false) return null;
+    const formatted = val.toFormat("yyyy-MM-dd");
+    return typeof formatted === "string" && isValidYmdDate(formatted) ? formatted : null;
+  }
+  if (typeof val === "object" && typeof val.format === "function") {
+    if (typeof val.isValid === "function" && !val.isValid()) return null;
+    const formatted = val.format("YYYY-MM-DD");
+    return typeof formatted === "string" && isValidYmdDate(formatted) ? formatted : null;
   }
   const m = String(val).match(/(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
   if (!m) return null;
@@ -339,6 +361,37 @@ function splitCleanLines(text) {
   return { meta, lines: clean.replace(/\r\n/g, "\n").split("\n") };
 }
 
+function splitTrailingNote(text) {
+  const s = String(text || "").trim();
+  if (!s) return { head: "", note: "" };
+  const last = s[s.length - 1];
+  if (last !== "）" && last !== ")") return { head: s, note: "" };
+  const closeCh = last;
+  const openCh = last === "）" ? "（" : "(";
+  let depth = 0;
+  let openIdx = -1;
+  for (let i = s.length - 1; i >= 0; i--) {
+    const ch = s[i];
+    if (ch === closeCh) depth++;
+    else if (ch === openCh) {
+      depth--;
+      if (depth === 0) {
+        openIdx = i;
+        break;
+      }
+    }
+  }
+  if (openIdx <= 0) return { head: s, note: "" };
+  // Avoid treating a Markdown link's "(path)" immediately after "]" as a note
+  if (openCh === "(" && s[openIdx - 1] === "]") {
+    return { head: s, note: "" };
+  }
+  const head = s.slice(0, openIdx).trim();
+  const note = s.slice(openIdx + 1, -1).trim();
+  if (!head) return { head: s, note: "" };
+  return { head, note };
+}
+
 function parseHomeworkLine(line, lineIndex, section) {
   const m = line.match(/^(-\s+\[)([ xX])(\]\s+)(.+)$/);
   if (!m) return null;
@@ -382,10 +435,21 @@ function parseHomeworkLine(line, lineIndex, section) {
     const noteMatch = rest.match(/^[（(](.+)[）)]$/);
     note = noteMatch ? noteMatch[1].trim() : rest;
   } else {
-    const mdLink = cleanBody.match(/\[([^\]]+)\]\(([^)]+)\)/);
-    if (mdLink) {
-      linkPath = mdLink[2].trim();
+    const { head, note: trailingNote } = splitTrailingNote(cleanBody);
+    let titlePart = head;
+    const sepIdx = head.indexOf("｜") !== -1 ? head.indexOf("｜") : head.indexOf("|");
+    if (sepIdx !== -1) {
+      course = head.slice(0, sepIdx).trim() || "未分类";
+      titlePart = head.slice(sepIdx + 1).trim();
     }
+    const mdLink = titlePart.match(/\[([^\]]+)\]\(([^)]+)\)/);
+    if (mdLink) {
+      title = mdLink[1].trim();
+      linkPath = mdLink[2].trim();
+    } else {
+      title = titlePart;
+    }
+    note = trailingNote;
   }
 
   return {

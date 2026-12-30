@@ -6,6 +6,7 @@ import path from "node:path";
 import {
   isExamFinished,
   localIsoNow,
+  normalizeDateStr,
   getMockElapsedSec,
   isSafeExternalUrl,
   matchHomeworkCourse,
@@ -763,4 +764,163 @@ test("computeActiveWeeklyHours and applyOpportunityAction guard against NaN, Inf
   assert.equal(r20.opportunities[0].user.custom_weekly_hours, 20);
   const rNull = applyOpportunityAction(r20.opportunities, "o1", "update-meta", { custom_weekly_hours: null });
   assert.equal(rNull.opportunities[0].user.custom_weekly_hours, null);
+});
+
+test("normalizeDateStr handles strings, native Date (UTC midnight & local), Luxon, Moment, and invalid inputs", () => {
+  // Strings
+  assert.equal(normalizeDateStr("2026-12-31"), "2026-12-31");
+  assert.equal(normalizeDateStr("2026/1/5"), "2026-01-05");
+  assert.equal(normalizeDateStr("2026.03.09"), "2026-03-09");
+  assert.equal(normalizeDateStr("not-a-date"), null);
+
+  // Native Date: UTC midnight preserves UTC calendar day across all timezones
+  assert.equal(normalizeDateStr(new Date("2026-12-31T00:00:00.000Z")), "2026-12-31");
+  assert.equal(normalizeDateStr(new Date("2027-01-01T00:00:00.000Z")), "2027-01-01");
+
+  // Native Date: non-UTC-midnight uses local YYYY-MM-DD
+  const localDt = new Date(2026, 11, 31, 14, 30, 0);
+  assert.equal(normalizeDateStr(localDt), "2026-12-31");
+  // Even near local midnight where UTC differs if offset != 0
+  const localLate = new Date(2026, 11, 31, 23, 30, 15);
+  assert.equal(normalizeDateStr(localLate), "2026-12-31");
+
+  // Invalid Date
+  assert.equal(normalizeDateStr(new Date("invalid")), null);
+
+  // Luxon DateTime mock
+  assert.equal(normalizeDateStr({ isValid: true, toFormat: fmt => (fmt === "yyyy-MM-dd" ? "2026-12-31" : "") }), "2026-12-31");
+  assert.equal(normalizeDateStr({ isValid: false, toFormat: () => "2026-12-31" }), null);
+  assert.equal(normalizeDateStr({ toFormat: () => "not-a-date" }), null);
+  assert.equal(normalizeDateStr({ toFormat: () => "2026-02-30" }), null);
+
+  // Moment mock
+  assert.equal(normalizeDateStr({ isValid: () => true, format: fmt => (fmt === "YYYY-MM-DD" ? "2026-11-08" : "") }), "2026-11-08");
+  assert.equal(normalizeDateStr({ isValid: () => false, format: () => "2026-11-08" }), null);
+  assert.equal(normalizeDateStr({ format: () => "garbage-output" }), null);
+  assert.equal(normalizeDateStr({ format: () => "2026-02-30" }), null);
+
+  // Empty / non-date primitives
+  assert.equal(normalizeDateStr(null), null);
+  assert.equal(normalizeDateStr(undefined), null);
+  assert.equal(normalizeDateStr(""), null);
+  assert.equal(normalizeDateStr(20261231), null);
+});
+
+test("parseHomeworkIndex parses unbolded Tasks lines with course, Markdown links, notes, badges, and supports round-trip edits", () => {
+  const md = [
+    "# 作业索引",
+    "",
+    "## 待完成",
+    "",
+    "- [ ] [实验二](数据结构/实验二.md) 📅 2026-12-31",
+    "- [ ] 数据结构｜[实验二](数据结构/实验二.md)（待手写提交） 📅 2026-12-31",
+    "- [ ] 离散数学 | [复习提纲](离散/提纲.md) (含手绘) 📅 2027-01-02",
+    "- [ ] 前缀 [实验二](数据结构/实验二.md) 📅 2026-12-31",
+    "- [ ] 实验三（待补数据） 📅 2027-01-03",
+    "- [ ] 操作系统 | 实验四 (待手写)",
+    "- [ ] 数据结构｜实验二（参考 [说明](docs/readme.md)） 📅 2026-12-31",
+    "- [ ] 数据结构｜实验二 (参考 [说明](docs/readme.md)) 📅 2026-12-31",
+    "- [ ] 数据结构｜[实验二](数据结构/实验二.md)（参考 [说明](docs/readme.md)） 📅 2026-12-31",
+    "- [ ] 实验五（A|B） 📅 2027-01-05",
+    "- [ ] [实验六（加餐）](数据结构/实验六.md) 📅 2027-01-06",
+    "",
+    "## 已完成",
+    "",
+  ].join("\n");
+
+  const { todo } = parseHomeworkIndex(md);
+  assert.equal(todo.length, 11);
+
+  // 0: bare Markdown link
+  assert.equal(todo[0].course, "未分类");
+  assert.equal(todo[0].title, "实验二");
+  assert.equal(todo[0].linkPath, "作业/数据结构/实验二.md");
+  assert.equal(todo[0].due, "2026-12-31");
+  assert.equal(todo[0].note, "");
+  assert.deepEqual(todo[0].badges, []);
+
+  // 1: course + full-width pipe + Markdown link + full-width note + badge
+  assert.equal(todo[1].course, "数据结构");
+  assert.equal(todo[1].title, "实验二");
+  assert.equal(todo[1].linkPath, "作业/数据结构/实验二.md");
+  assert.equal(todo[1].due, "2026-12-31");
+  assert.equal(todo[1].note, "待手写提交");
+  assert.equal(todo[1].badges.some(b => b.label === "待手写"), true);
+
+  // 2: ASCII pipe + Markdown link + ASCII note + badge
+  assert.equal(todo[2].course, "离散数学");
+  assert.equal(todo[2].title, "复习提纲");
+  assert.equal(todo[2].linkPath, "作业/离散/提纲.md");
+  assert.equal(todo[2].due, "2027-01-02");
+  assert.equal(todo[2].note, "含手绘");
+  assert.equal(todo[2].badges.some(b => b.label === "含手绘"), true);
+
+  // 3: prefix text before Markdown link
+  assert.equal(todo[3].course, "未分类");
+  assert.equal(todo[3].title, "实验二");
+  assert.equal(todo[3].linkPath, "作业/数据结构/实验二.md");
+  assert.equal(todo[3].note, "");
+
+  // 4: plain text with full-width note
+  assert.equal(todo[4].course, "未分类");
+  assert.equal(todo[4].title, "实验三");
+  assert.equal(todo[4].linkPath, null);
+  assert.equal(todo[4].note, "待补数据");
+  assert.equal(todo[4].badges.some(b => b.label === "待补数据"), true);
+
+  // 5: course + ASCII pipe + plain text + ASCII note
+  assert.equal(todo[5].course, "操作系统");
+  assert.equal(todo[5].title, "实验四");
+  assert.equal(todo[5].linkPath, null);
+  assert.equal(todo[5].note, "待手写");
+  assert.equal(todo[5].due, null);
+  assert.equal(todo[5].badges.some(b => b.label === "待手写"), true);
+
+  // 6: link inside full-width note must NOT be captured as task link/title
+  assert.equal(todo[6].course, "数据结构");
+  assert.equal(todo[6].title, "实验二");
+  assert.equal(todo[6].linkPath, null);
+  assert.equal(todo[6].note, "参考 [说明](docs/readme.md)");
+
+  // 7: link inside ASCII note must NOT be captured as task link/title
+  assert.equal(todo[7].course, "数据结构");
+  assert.equal(todo[7].title, "实验二");
+  assert.equal(todo[7].linkPath, null);
+  assert.equal(todo[7].note, "参考 [说明](docs/readme.md)");
+
+  // 8: task has own link AND note also contains a link
+  assert.equal(todo[8].course, "数据结构");
+  assert.equal(todo[8].title, "实验二");
+  assert.equal(todo[8].linkPath, "作业/数据结构/实验二.md");
+  assert.equal(todo[8].note, "参考 [说明](docs/readme.md)");
+
+  // 9: pipe inside trailing note does not split course
+  assert.equal(todo[9].course, "未分类");
+  assert.equal(todo[9].title, "实验五");
+  assert.equal(todo[9].note, "A|B");
+
+  // 10: full-width parens inside link label do not trigger note split
+  assert.equal(todo[10].course, "未分类");
+  assert.equal(todo[10].title, "实验六（加餐）");
+  assert.equal(todo[10].linkPath, "作业/数据结构/实验六.md");
+  assert.equal(todo[10].note, "");
+
+  // Round-trip updateHomeworkDueInMd + toggleHomeworkInMd on unbolded lines
+  const redated = updateHomeworkDueInMd(md, todo[1], "2027-01-10");
+  assert.equal(redated.changed, true);
+  const parsedRedated = parseHomeworkIndex(redated.content);
+  assert.equal(parsedRedated.todo[1].due, "2027-01-10");
+  assert.equal(parsedRedated.todo[1].course, "数据结构");
+  assert.equal(parsedRedated.todo[1].title, "实验二");
+
+  const toggled = toggleHomeworkInMd(redated.content, parsedRedated.todo[1], true, "2027-01-08");
+  assert.equal(toggled.changed, true);
+  const parsedToggled = parseHomeworkIndex(toggled.content);
+  assert.equal(parsedToggled.done.length, 1);
+  assert.equal(parsedToggled.done[0].completed, true);
+  assert.equal(parsedToggled.done[0].course, "数据结构");
+  assert.equal(parsedToggled.done[0].title, "实验二");
+  assert.equal(parsedToggled.done[0].due, "2027-01-10");
+  assert.equal(parsedToggled.done[0].doneDate, "2027-01-08");
+  assert.equal(parsedToggled.done[0].note, "待手写提交");
 });
