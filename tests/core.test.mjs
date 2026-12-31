@@ -6,6 +6,8 @@ import path from "node:path";
 import {
   isExamFinished,
   localIsoNow,
+  parseYMD,
+  diffDays,
   normalizeDateStr,
   getMockElapsedSec,
   isSafeExternalUrl,
@@ -771,6 +773,16 @@ test("normalizeDateStr handles strings, native Date (UTC midnight & local), Luxo
   assert.equal(normalizeDateStr("2026-12-31"), "2026-12-31");
   assert.equal(normalizeDateStr("2026/1/5"), "2026-01-05");
   assert.equal(normalizeDateStr("2026.03.09"), "2026-03-09");
+  assert.equal(normalizeDateStr("2024-02-29"), "2024-02-29");
+  assert.equal(normalizeDateStr("2000-02-29"), "2000-02-29");
+  assert.equal(normalizeDateStr("1900-02-29"), null);
+  assert.equal(normalizeDateStr("2026-02-29"), null);
+  assert.equal(normalizeDateStr("2026-02-30"), null);
+  assert.equal(normalizeDateStr("2026-02-31"), null);
+  assert.equal(normalizeDateStr("2026-04-31"), null);
+  assert.equal(normalizeDateStr("2026-13-45"), null);
+  assert.equal(normalizeDateStr("2026/0/10"), null);
+  assert.equal(normalizeDateStr("2026-01-00"), null);
   assert.equal(normalizeDateStr("not-a-date"), null);
 
   // Native Date: UTC midnight preserves UTC calendar day across all timezones
@@ -804,6 +816,46 @@ test("normalizeDateStr handles strings, native Date (UTC midnight & local), Luxo
   assert.equal(normalizeDateStr(undefined), null);
   assert.equal(normalizeDateStr(""), null);
   assert.equal(normalizeDateStr(20261231), null);
+});
+
+test("parseYMD and diffDays reject invalid calendar dates while preserving non-anchored valid inputs", () => {
+  // Invalid calendar dates (Issue #40)
+  assert.equal(parseYMD("2026-02-31"), null);
+  assert.equal(parseYMD("2026-02-29"), null);
+  assert.equal(parseYMD("1900-02-29"), null);
+  assert.equal(parseYMD("2026-04-31"), null);
+  assert.equal(parseYMD("2026-13-01"), null);
+  assert.equal(parseYMD("2026-00-10"), null);
+  assert.equal(parseYMD("2026-01-00"), null);
+  assert.equal(parseYMD("2026-02-31T10:00:00+08:00"), null);
+  assert.equal(parseYMD("not-a-date"), null);
+  assert.equal(parseYMD(""), null);
+  assert.equal(parseYMD(null), null);
+
+  // Valid leap year dates
+  const leap2024 = parseYMD("2024-02-29");
+  assert.ok(leap2024 instanceof Date);
+  assert.equal(leap2024.getFullYear(), 2024);
+  assert.equal(leap2024.getMonth(), 1);
+  assert.equal(leap2024.getDate(), 29);
+
+  const leap2000 = parseYMD("2000-02-29");
+  assert.ok(leap2000 instanceof Date);
+  assert.equal(leap2000.getFullYear(), 2000);
+  assert.equal(leap2000.getMonth(), 1);
+  assert.equal(leap2000.getDate(), 29);
+
+  // Non-anchored valid timestamp string
+  const ts = parseYMD("2026-12-31T10:00:00+08:00");
+  assert.ok(ts instanceof Date);
+  assert.equal(ts.getFullYear(), 2026);
+  assert.equal(ts.getMonth(), 11);
+  assert.equal(ts.getDate(), 31);
+
+  // diffDays propagates invalid calendar dates as null
+  assert.equal(diffDays("2026-02-31", "2026-03-01"), null);
+  assert.equal(diffDays("2026-03-01", "2026-02-31"), null);
+  assert.equal(diffDays("2024-03-01", "2024-02-29"), 1);
 });
 
 test("parseHomeworkIndex parses unbolded Tasks lines with course, Markdown links, notes, badges, and supports round-trip edits", () => {
