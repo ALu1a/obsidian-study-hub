@@ -834,3 +834,156 @@ test("Issue #13: _persistMockTimer aborts saveData on loadData throw or non-obje
     assert.equal(savedPayload.mockTimer.active, true);
   }
 });
+
+test("Issue #41: pending refresh defers past 450ms while vault write is active and fires after write ends", async (t) => {
+  const mock = createMockObsidianApp({ "作业/00-作业索引.md": VALID_HW_INDEX });
+  const store = new StudyHubStore(mock.app);
+  t.after(() => store.dispose());
+
+  let refreshCalls = 0;
+  store.refresh = async () => {
+    refreshCalls++;
+    return true;
+  };
+
+  const targetPath = "复习/data/study-progress.json";
+  let releaseWrite;
+  let markWriteStarted;
+  const writeStarted = new Promise(resolve => { markWriteStarted = resolve; });
+
+  const writePromise = store._enqueueWrite(targetPath, async () => {
+    markWriteStarted();
+    await new Promise(resolve => { releaseWrite = resolve; });
+  });
+
+  await writeStarted;
+  store.scheduleRefresh(220, targetPath);
+  assert.equal(store._pendingExternalRefresh, true);
+  assert.ok(store._pendingRefreshTimer);
+
+  // Wait past the initial 450ms timer firing while the write is still active
+  await new Promise(r => setTimeout(r, 550));
+  assert.equal(refreshCalls, 0, "must not call refresh() while vault write is still active");
+  assert.equal(store._pendingExternalRefresh, true, "pending refresh flag must stay armed");
+  assert.ok(store._pendingRefreshTimer, "pending timer must be rescheduled while write is active");
+
+  // Finish the slow write; _markWriteEnd must reschedule a fresh 450ms echo-window timer
+  releaseWrite();
+  await writePromise;
+  assert.equal(refreshCalls, 0, "must wait for echo window after write ends");
+  assert.ok(store._pendingRefreshTimer, "pending timer must be armed after write ends");
+
+  // Poll up to 800ms for the rescheduled 450ms timer to flush
+  const deadline = Date.now() + 800;
+  while (refreshCalls === 0 && Date.now() < deadline) {
+    await new Promise(r => setTimeout(r, 25));
+  }
+  assert.equal(refreshCalls, 1, "must trigger catch-up refresh once after write ends and echo window passes");
+  assert.equal(store._pendingExternalRefresh, false);
+  assert.equal(store._pendingRefreshTimer, null);
+});
+
+test("Issue #41: dispose() prevents in-flight write completion and later scheduleRefresh from scheduling refresh", async (t) => {
+  const mock = createMockObsidianApp({ "作业/00-作业索引.md": VALID_HW_INDEX });
+  const store = new StudyHubStore(mock.app);
+  t.after(() => store.dispose());
+
+  let refreshCalls = 0;
+  store.refresh = async () => {
+    refreshCalls++;
+    return true;
+  };
+
+  const targetPath = "日报/data/opportunities.json";
+  let releaseWrite;
+  let markWriteStarted;
+  const writeStarted = new Promise(resolve => { markWriteStarted = resolve; });
+
+  const writePromise = store._enqueueWrite(targetPath, async () => {
+    markWriteStarted();
+    await new Promise(resolve => { releaseWrite = resolve; });
+  });
+
+  await writeStarted;
+  store.scheduleRefresh(220, targetPath);
+  assert.ok(store._pendingRefreshTimer);
+
+  store.dispose();
+  assert.equal(store._disposed, true);
+  assert.equal(store._pendingExternalRefresh, false);
+  assert.equal(store._pendingRefreshTimer, null);
+  assert.equal(store._refreshTimer, null);
+
+  releaseWrite();
+  await writePromise;
+  assert.equal(store._pendingRefreshTimer, null, "_markWriteEnd must not reschedule after dispose()");
+  assert.equal(store._refreshTimer, null);
+
+  // Calling scheduleRefresh after dispose must be a no-op
+  store.scheduleRefresh(10, targetPath);
+  store.scheduleRefresh(10, null);
+  assert.equal(store._pendingRefreshTimer, null);
+  assert.equal(store._refreshTimer, null);
+
+  await new Promise(r => setTimeout(r, 50));
+  assert.equal(refreshCalls, 0);
+});
+
+test("Issue #41: active __plugin_data__ write does not block external vault refresh or reset pending timer", async (t) => {
+  const mock = createMockObsidianApp({ "作业/00-作业索引.md": VALID_HW_INDEX });
+  let releasePluginSave;
+  let markPluginSaveStarted;
+  const pluginSaveStarted = new Promise(resolve => { markPluginSaveStarted = resolve; });
+
+  const persistence = {
+    async loadData() {
+      return { mockTimer: null };
+    },
+    async saveData() {
+      markPluginSaveStarted();
+      await new Promise(resolve => { releasePluginSave = resolve; });
+    },
+  };
+
+  const store = new StudyHubStore(mock.app, persistence);
+  t.after(() => {
+    if (releasePluginSave) releasePluginSave();
+    store.dispose();
+  });
+
+  let refreshCalls = 0;
+  store.refresh = async () => {
+    refreshCalls++;
+    return true;
+  };
+
+  const pluginWritePromise = store.setMockTimer({ active: true, course: "数据结构" });
+  await pluginSaveStarted;
+  assert.equal(store._writingPaths.get("__plugin_data__")?.count, 1);
+  assert.equal(store._hasActiveVaultWrites(), false, "__plugin_data__ must be excluded from active vault writes");
+
+  // Simulate a vault write finishing recently while __plugin_data__ is still in-flight
+  const vaultPath = "复习/data/study-progress.json";
+  await store._enqueueWrite(vaultPath, async () => {});
+  store.scheduleRefresh(220, vaultPath);
+  const timerBeforePluginEnd = store._pendingRefreshTimer;
+  assert.ok(timerBeforePluginEnd);
+
+  // Wait for the 450ms pending refresh while __plugin_data__ is STILL active
+  const deadline = Date.now() + 800;
+  while (refreshCalls === 0 && Date.now() < deadline) {
+    await new Promise(r => setTimeout(r, 25));
+  }
+  assert.equal(refreshCalls, 1, "active __plugin_data__ write must not block vault refresh");
+  assert.equal(store._writingPaths.get("__plugin_data__")?.count, 1, "__plugin_data__ should still be in-flight");
+
+  // Also ensure _markWriteEnd("__plugin_data__") does not replace an armed pending timer
+  await store._enqueueWrite(vaultPath, async () => {});
+  store.scheduleRefresh(220, vaultPath);
+  const armedTimer = store._pendingRefreshTimer;
+  assert.ok(armedTimer);
+  releasePluginSave();
+  releasePluginSave = null;
+  await pluginWritePromise;
+  assert.equal(store._pendingRefreshTimer, armedTimer, "__plugin_data__ write end must not reset pending vault refresh timer");
+});
