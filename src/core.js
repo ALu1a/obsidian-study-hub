@@ -354,7 +354,7 @@ export function restoreEolAndBom(content, meta) {
   return out;
 }
 
-function splitCleanLines(text) {
+export function splitCleanLines(text) {
   const meta = detectEolAndBom(text);
   const raw = String(text || "");
   const clean = meta.bom ? raw.slice(1) : raw;
@@ -499,7 +499,7 @@ export function parseHomeworkIndex(markdown) {
   return { todo, done };
 }
 
-function findHeadingRange(lines, headingRe) {
+export function findHeadingRange(lines, headingRe) {
   const start = lines.findIndex(l => headingRe.test(l));
   if (start === -1) return null;
   let end = lines.length;
@@ -512,7 +512,7 @@ function findHeadingRange(lines, headingRe) {
   return { start, end };
 }
 
-function insertAtSectionTop(lines, headingRe, newLines) {
+export function insertAtSectionTop(lines, headingRe, newLines) {
   const range = findHeadingRange(lines, headingRe);
   if (!range || !newLines.length) return -1;
   // Find first task line inside section, or insert after blank line right below heading
@@ -528,7 +528,7 @@ function insertAtSectionTop(lines, headingRe, newLines) {
   return insertIdx;
 }
 
-function ensureHeadingSection(lines, headingRe, headingTitle) {
+export function ensureHeadingSection(lines, headingRe, headingTitle) {
   if (!findHeadingRange(lines, headingRe)) {
     if (lines.length && lines[lines.length - 1].trim() !== "") {
       lines.push("");
