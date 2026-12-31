@@ -436,9 +436,12 @@ test("#19 CommandCenter preserves confirmAdoptId/dismissingId on failure and cle
   assert.ok(errEl.textContent.includes("write failed"));
 
   // 4. resetWhBtn 失败时显示 inline errEl
+  errEl.style.display = "none";
+  errEl.textContent = "";
   const resetWhBtn = container.find(n => n.tagName === "BUTTON" && n.textContent.includes("恢复默认"));
   await resetWhBtn.dispatch("click");
   assert.equal(errEl.style.display, "");
+  assert.ok(errEl.textContent.includes("write failed"));
 
   // 5. 成功时（emit 在 return true 之前触发）confirmAdoptId 与 dismissingId 均正确清理
   mode = "ok";
