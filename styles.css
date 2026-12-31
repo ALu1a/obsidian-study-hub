@@ -227,6 +227,7 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
   gap: 16px;
   max-width: 1180px;
   margin: 0 auto;
+  padding-bottom: 44px;
   box-sizing: border-box;
   container-type: inline-size;
   container-name: sh;
@@ -362,6 +363,9 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
  * 4. 一体化 46px 融合顶栏（左 6 Tab 底线风 + 静默计数，右当前视图主行动 + 轻量刷新）
  * ========================================================================== */
 .sh-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -371,14 +375,9 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
   background: var(--sh-bg-canvas);
 }
 
-.sh-root.sh-standalone .sh-topbar {
-  position: sticky;
-  top: 0;
-  z-index: 30;
-}
-
 .sh-root.sh-embedded .sh-topbar {
-  background: transparent;
+  background: var(--sh-bg-canvas);
+  box-shadow: 0 -40px 0 var(--sh-bg-canvas);
 }
 
 .sh-tabs,
@@ -577,6 +576,9 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
 .markdown-rendered .sh-root button.sh-menu-item,
 .sh-root button.sh-menu-item {
   width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
   text-align: left;
   padding: 6px 10px;
   border-radius: 5px;
@@ -1194,6 +1196,7 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
   width: 100%;
   display: flex;
   align-items: center;
+  justify-content: flex-start;
   gap: 8px;
   padding: 5px 6px;
   border-radius: 6px;
@@ -1201,6 +1204,16 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
   font-size: var(--sh-fs-meta);
   color: var(--sh-ink-2);
   font-weight: 400;
+}
+
+.sh-triage-card.is-empty {
+  padding: 11px 16px;
+  gap: 0;
+}
+
+.sh-triage-empty-hint {
+  font-weight: 400;
+  margin-left: 4px;
 }
 
 .sh-triage-preview-row > .sh-truncate {
@@ -1271,6 +1284,9 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
 .markdown-rendered .sh-root button.sh-toc-item,
 .sh-root button.sh-toc-item {
   width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
   text-align: left;
   padding: 7px 10px;
   border-radius: 6px;
@@ -1654,8 +1670,14 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
   margin-top: 2px;
 }
 
-.sh-ky-check-row {
+.sh-ky-check-row,
+.sh-cc-hw-row {
   cursor: pointer;
+  flex-wrap: nowrap;
+}
+
+.sh-cc-hw-row {
+  cursor: default;
 }
 
 .sh-ky-marks-row {
@@ -1736,6 +1758,7 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
   width: 100%;
   display: flex;
   align-items: center;
+  justify-content: flex-start;
   gap: 7px;
   padding: 6px 8px;
   border-radius: 6px;
@@ -1769,6 +1792,8 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
   width: 100%;
   display: flex;
   flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
   gap: 2px;
   padding: 4px 6px;
   border-radius: 6px;
@@ -2114,12 +2139,13 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
   animation-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-/* 定制原生复选框：平滑勾选确认微交互（160ms，完全保留键盘与无障碍语义） */
+/* 定制原生复选框：平滑勾选确认微交互（160ms，完全覆盖 Obsidian 默认 :checked:after 遮罩，保留键盘与无障碍语义） */
 .sh-root input[type="checkbox"].sh-checkbox {
   appearance: none;
   -webkit-appearance: none;
   position: relative;
-  margin: 3px 0 0;
+  margin: 3px 0 0 !important;
+  margin-inline-end: 0 !important;
   width: 16px;
   height: 16px;
   border-radius: 4px;
@@ -2137,8 +2163,19 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
 
 .sh-root input[type="checkbox"].sh-checkbox::after {
   content: "";
+  position: static !important;
+  inset: auto !important;
+  top: auto !important;
+  left: auto !important;
+  display: block;
   width: 9px;
   height: 5px;
+  background: transparent !important;
+  background-color: transparent !important;
+  -webkit-mask-image: none !important;
+  mask-image: none !important;
+  border-top: none;
+  border-right: none;
   border-left: 2px solid var(--sh-on-accent);
   border-bottom: 2px solid var(--sh-on-accent);
   transform: translateY(-1px) rotate(-45deg) scale(0.4);
@@ -2154,6 +2191,10 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
 }
 
 .sh-root input[type="checkbox"].sh-checkbox:checked::after {
+  background: transparent !important;
+  background-color: transparent !important;
+  -webkit-mask-image: none !important;
+  mask-image: none !important;
   transform: translateY(-1px) rotate(-45deg) scale(1);
   opacity: 1;
 }
@@ -2493,35 +2534,17 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
  * ========================================================================== */
 .sh-subtabs {
   display: flex;
-  gap: 6px;
+  align-items: center;
+  gap: 14px;
   overflow-x: auto;
-  padding: 3px 2px;
-}
-
-.markdown-rendered .sh-root button.sh-subtab,
-.sh-root button.sh-subtab {
-  position: relative;
-  padding: 6px 12px;
-  border-radius: 7px;
-  border: none;
-  background-color: var(--sh-bg-subtle);
-  color: var(--sh-ink-3);
-  font-size: var(--sh-fs-meta);
-  white-space: nowrap;
+  padding: 0 2px;
 }
 
 .markdown-rendered .sh-root button.sh-subtab:active:not(:disabled),
 .sh-root button.sh-subtab:active:not(:disabled) {
-  background-color: var(--sh-bg-subtle-hover);
-  transform: scale(0.97);
+  color: var(--sh-ink-1);
+  transform: scale(0.98);
   transition-duration: 90ms;
-}
-
-.markdown-rendered .sh-root button.sh-subtab.is-active,
-.sh-root button.sh-subtab.is-active {
-  background-color: var(--sh-accent-bg);
-  color: var(--sh-accent-ink);
-  font-weight: 600;
 }
 
 .sh-count {
@@ -2748,8 +2771,10 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
   flex-wrap: wrap;
 }
 
-.sh-mt-xs { margin-top: 6px; }
-.sh-mt-sm { margin-top: 10px; }
+.sh-root .sh-mt-xs,
+.markdown-rendered .sh-root button.sh-mt-xs { margin-top: 6px; }
+.sh-root .sh-mt-sm,
+.markdown-rendered .sh-root button.sh-mt-sm { margin-top: 10px; }
 
 .sh-status-bar {
   cursor: pointer;
@@ -2908,7 +2933,6 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
 
   .markdown-rendered .sh-root button.sh-subtab:hover,
   .sh-root button.sh-subtab:hover {
-    background-color: var(--sh-bg-subtle-hover);
     color: var(--sh-ink-1);
   }
 

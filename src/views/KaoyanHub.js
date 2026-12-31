@@ -127,26 +127,36 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
   let saveMarksBtn = null;
   let marksSaving = false;
 
-  const syncMarksDirtyStyle = () => {
-    if (!marksIn || !saveMarksBtn) return;
-    const isDirty = String(marksIn.value || "").trim() !== basePaperMarks;
-    if (typeof saveMarksBtn.classList?.toggle === "function") {
-      saveMarksBtn.classList.toggle("sh-btn-primary", isDirty);
-      saveMarksBtn.classList.toggle("sh-btn-ghost", !isDirty);
-    } else if (saveMarksBtn.classList) {
+  const getLiveMarksControls = (ev) => {
+    const wrap = ev?.currentTarget?.closest?.(".sh-ky-marks-row") || null;
+    return {
+      input: wrap?.querySelector?.("input") || marksIn,
+      saveBtn: wrap?.querySelector?.("[data-role='ky-marks-save']") || saveMarksBtn,
+    };
+  };
+
+  const syncMarksDirtyStyle = (ev) => {
+    const { input, saveBtn } = getLiveMarksControls(ev);
+    if (!input || !saveBtn) return;
+    const isDirty = String(input.value || "").trim() !== basePaperMarks;
+    if (typeof saveMarksBtn?.classList?.toggle === "function" && typeof saveBtn.classList?.toggle === "function") {
+      saveBtn.classList.toggle("sh-btn-primary", isDirty);
+      saveBtn.classList.toggle("sh-btn-ghost", !isDirty);
+    } else if (saveBtn.classList) {
       if (isDirty) {
-        saveMarksBtn.classList.add?.("sh-btn-primary");
-        saveMarksBtn.classList.remove?.("sh-btn-ghost");
+        saveBtn.classList.add?.("sh-btn-primary");
+        saveBtn.classList.remove?.("sh-btn-ghost");
       } else {
-        saveMarksBtn.classList.add?.("sh-btn-ghost");
-        saveMarksBtn.classList.remove?.("sh-btn-primary");
+        saveBtn.classList.add?.("sh-btn-ghost");
+        saveBtn.classList.remove?.("sh-btn-primary");
       }
     }
   };
 
-  const saveMarks = async () => {
-    if (!marksIn || marksSaving) return false;
-    const val = String(marksIn.value || "").trim().slice(0, 200);
+  const saveMarks = async (ev) => {
+    const { input } = getLiveMarksControls(ev);
+    if (!input || marksSaving) return false;
+    const val = String(input.value || "").trim().slice(0, 200);
     if (val === basePaperMarks) {
       uiState.kyMarksDraft = null;
       uiState.kyMarksEditing = false;
@@ -166,17 +176,19 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
     }
   };
 
-  const triggerCopyContext = () => {
-    const liveMarks = marksIn
-      ? String(marksIn.value || "").trim().slice(0, 200)
+  const triggerCopyContext = (ev) => {
+    const liveWrap = ev?.currentTarget?.closest?.(".sh-ky-hero")?.querySelector?.(".sh-ky-marks-row");
+    const liveInput = liveWrap?.querySelector?.("input") || marksIn;
+    const liveMarks = liveInput
+      ? String(liveInput.value || "").trim().slice(0, 200)
       : (uiState.kyMarksDraft ? String(uiState.kyMarksDraft.value || "").trim().slice(0, 200) : basePaperMarks);
     const stateForCopy = liveMarks !== basePaperMarks
       ? setKaoyanPaperMarksInState(state.kaoyanState, liveMarks).state
       : state.kaoyanState;
     const ctxText = buildKaoyanContextText(stateForCopy, today);
     copyTextSafe(ctxText, store);
-    if (liveMarks !== basePaperMarks && marksIn) {
-      saveMarks();
+    if (liveMarks !== basePaperMarks && liveInput) {
+      saveMarks(ev);
     }
   };
 
@@ -185,7 +197,9 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
   // ==========================================================================
   const weekCard = setKey(el("section", "sh-card sh-ky-hero"), "ky-week-card");
   const dateRange = formatWeekDateRange(cw);
-  const weekTitle = cw.label && cw.label !== cw.week_id ? `${cw.week_id} · ${cw.label}` : cw.week_id;
+  const weekTitle = !cw.label || cw.label === cw.week_id
+    ? cw.week_id
+    : (cw.label.includes(cw.week_id) ? cw.label : `${cw.week_id} · ${cw.label}`);
 
   const weekHead = el("div", "sh-card-head sh-ky-week-head");
   const titleSide = el("div", "sh-ky-head-left");
@@ -212,7 +226,7 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
   }
   ctrlSide.appendChild(modeSeg);
 
-  const examBtn = el("button", "sh-btn sh-btn-primary sh-btn-sm", `${ICONS.fileText(13)}<span>${escapeHtml(cw.week_id)} 周测卷</span>`);
+  const examBtn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", `${ICONS.fileText(13)}<span>${escapeHtml(cw.week_id)} 周测卷</span>`);
   examBtn.type = "button";
   on(examBtn, "click", () => openWeeklyDoc(store, cw.exam_path, `${cw.week_id} 周测卷`));
   ctrlSide.appendChild(examBtn);
@@ -224,9 +238,10 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
   const addMenuItem = (label, fn) => {
     const mi = el("button", "sh-menu-item", escapeHtml(label));
     mi.type = "button";
-    on(mi, "click", () => {
-      docMenu.open = false;
-      fn();
+    on(mi, "click", (ev) => {
+      const liveMenu = ev?.currentTarget?.closest?.("details.sh-menu") || docMenu;
+      if (liveMenu) liveMenu.open = false;
+      fn(ev);
     });
     menuPanel.appendChild(mi);
   };
@@ -281,14 +296,23 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
       cb.type = "checkbox";
       cb.className = "sh-checkbox";
       cb.checked = Boolean(item.done);
-      // 0ms 乐观更新 + 失败回滚
-      on(cb, "change", async () => {
-        const nextDone = Boolean(cb.checked);
+      // 0ms 乐观更新 + 失败回滚（始终通过 ev.currentTarget 定位复用后的真实 DOM，避免旧草稿闭包）
+      on(cb, "change", async (ev) => {
+        const liveCb = ev?.currentTarget || cb;
+        const liveRow = liveCb.closest?.(".sh-hw-row") || row;
+        const liveCard = liveRow?.closest?.(".sh-card") || weekCard;
+        const liveBar = liveCard?.querySelector?.(".sh-bar-fill-kaoyan") || kyProgressFillEl;
+        const livePctEl = liveCard?.querySelector?.(".sh-progress-row > span:last-child") || null;
+        const nextDone = Boolean(liveCb.checked);
         const prevPct = cw.checklistPct;
-        row.classList?.toggle("is-done", nextDone);
-        if (kyProgressFillEl && cw.checklistTotal > 0) {
+        const prevCountText = `${cw.checklistDone} / ${cw.checklistTotal}（${cw.checklistPct}%）`;
+        liveRow.classList?.toggle("is-done", nextDone);
+        if (cw.checklistTotal > 0) {
           const delta = nextDone === Boolean(item.done) ? 0 : (nextDone ? 1 : -1);
-          kyProgressFillEl.style.width = `${Math.round(((cw.checklistDone + delta) / cw.checklistTotal) * 100)}%`;
+          const optDone = Math.max(0, Math.min(cw.checklistTotal, cw.checklistDone + delta));
+          const optPct = Math.round((optDone / cw.checklistTotal) * 100);
+          if (liveBar) liveBar.style.width = `${optPct}%`;
+          if (livePctEl) livePctEl.textContent = `${optDone} / ${cw.checklistTotal}（${optPct}%）`;
         }
         let ok = false;
         try {
@@ -297,9 +321,10 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
           ok = false;
         }
         if (!ok) {
-          cb.checked = Boolean(item.done);
-          row.classList?.toggle("is-done", Boolean(item.done));
-          if (kyProgressFillEl) kyProgressFillEl.style.width = `${prevPct}%`;
+          liveCb.checked = Boolean(item.done);
+          liveRow.classList?.toggle("is-done", Boolean(item.done));
+          if (liveBar) liveBar.style.width = `${prevPct}%`;
+          if (livePctEl) livePctEl.textContent = prevCountText;
         }
       });
       row.appendChild(cb);
@@ -342,19 +367,20 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
     marksIn.placeholder = "纸面 ×/☆ 母题提示（如 1.4× 思路卡死，1.9☆ 陷阱），留空可清空";
     marksIn.setAttribute("aria-label", "本周纸面三符母题提示");
 
-    on(marksIn, "input", () => {
-      const curVal = String(marksIn.value || "");
+    on(marksIn, "input", (ev) => {
+      const liveIn = ev?.currentTarget || marksIn;
+      const curVal = String(liveIn.value || "");
       if (curVal.trim() === basePaperMarks) {
         uiState.kyMarksDraft = null;
       } else {
         uiState.kyMarksDraft = { weekId: cw.week_id, base: basePaperMarks, value: curVal };
       }
-      syncMarksDirtyStyle();
+      syncMarksDirtyStyle(ev);
     });
     on(marksIn, "keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
-        saveMarks();
+        saveMarks(e);
       } else if (e.key === "Escape") {
         uiState.kyMarksDraft = null;
         uiState.kyMarksEditing = false;
@@ -365,7 +391,8 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
 
     saveMarksBtn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", `${ICONS.pen(12)}<span>保存备注</span>`);
     saveMarksBtn.type = "button";
-    on(saveMarksBtn, "click", saveMarks);
+    saveMarksBtn.setAttribute?.("data-role", "ky-marks-save");
+    on(saveMarksBtn, "click", (ev) => saveMarks(ev));
     syncMarksDirtyStyle();
     marksWrap.appendChild(saveMarksBtn);
 
@@ -599,8 +626,8 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
       if (!items.length) return;
       const acc = setKey(el("details", "sh-details sh-ky-accordion"), `ky-acc-${stateKey}`);
       if (uiState[stateKey]) acc.open = true;
-      on(acc, "toggle", () => {
-        uiState[stateKey] = acc.open;
+      on(acc, "toggle", (ev) => {
+        uiState[stateKey] = Boolean((ev?.currentTarget || acc).open);
       });
       acc.appendChild(
         el("summary", "sh-details-sum sh-ky-ch-sum", `<span><span class="sh-ky-ch-chevron" aria-hidden="true">▸</span> ${escapeHtml(title)}</span><span class="sh-muted-tag">${items.length}</span>`)

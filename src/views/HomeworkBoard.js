@@ -103,7 +103,7 @@ export function renderHomeworkBoard(container, store, uiState, callbacks) {
   }
   rTop.appendChild(chips);
 
-  const rulerRight = el("div", "sh-btn-row");
+  const rulerRight = el("div", "sh-btn-row sh-hw-ruler-right");
   rulerRight.appendChild(el("span", "sh-muted-tag", totalCount === 0 ? "暂无任务" : `总进度 ${pct}%`));
   if (misplaced.length > 0) {
     const tidyBtn = el("button", "sh-btn sh-btn-pine sh-btn-sm", `${ICONS.archive(13)}<span>一键整理（${misplaced.length}）</span>`);
@@ -111,7 +111,8 @@ export function renderHomeworkBoard(container, store, uiState, callbacks) {
     on(tidyBtn, "click", () => store.tidyCompletedHomeworks());
     rulerRight.appendChild(tidyBtn);
   }
-  const openRaw = el("button", "sh-link-btn is-muted", "索引原文");
+  rulerRight.appendChild(el("span", "sh-muted-tag", "·"));
+  const openRaw = el("button", "sh-link-btn is-muted", "索引原文 ↗");
   openRaw.type = "button";
   on(openRaw, "click", () => store.openFile("作业/00-作业索引.md"));
   rulerRight.appendChild(openRaw);
@@ -152,8 +153,8 @@ export function renderHomeworkBoard(container, store, uiState, callbacks) {
     if (uiState.hwCourse === cn) o.selected = true;
     sel.appendChild(o);
   }
-  on(sel, "change", () => {
-    uiState.hwCourse = sel.value;
+  on(sel, "change", (ev) => {
+    uiState.hwCourse = (ev?.currentTarget || sel).value;
     callbacks.rerender();
   });
   filterRow.appendChild(sel);
@@ -214,8 +215,8 @@ export function renderHomeworkBoard(container, store, uiState, callbacks) {
   // 已完成折叠预览（持久化展开状态、恢复内链、支持超 15 条展开全部）
   const doneSec = setKey(el("details", "sh-card sh-details"), "hw-done-sec");
   if (uiState.hwDoneOpen) doneSec.open = true;
-  on(doneSec, "toggle", () => {
-    uiState.hwDoneOpen = doneSec.open;
+  on(doneSec, "toggle", (ev) => {
+    uiState.hwDoneOpen = Boolean((ev?.currentTarget || doneSec).open);
   });
   doneSec.appendChild(el("summary", "sh-details-sum", `已完成记录（${doneAll.length} 项）`));
   const doneList = el("div", "sh-done-list");
@@ -253,8 +254,10 @@ function renderDoneHwRow(it, store, checkboxTitle) {
   cb.className = "sh-checkbox";
   cb.checked = true;
   cb.title = checkboxTitle;
-  on(cb, "change", async () => {
-    row.classList?.remove("is-done");
+  on(cb, "change", async (ev) => {
+    const liveCb = ev?.currentTarget || cb;
+    const liveRow = liveCb.closest?.(".sh-hw-row") || row;
+    liveRow.classList?.remove("is-done");
     let ok = false;
     try {
       ok = await store.toggleHomework(it, false);
@@ -262,8 +265,8 @@ function renderDoneHwRow(it, store, checkboxTitle) {
       ok = false;
     }
     if (!ok) {
-      cb.checked = true;
-      row.classList?.add("is-done");
+      liveCb.checked = true;
+      liveRow.classList?.add("is-done");
     }
   });
   row.appendChild(cb);
@@ -292,8 +295,10 @@ function renderHwItem(hw, today, store) {
   cb.type = "checkbox";
   cb.className = "sh-checkbox";
   // 0ms 乐观勾选 + 失败回滚
-  on(cb, "change", async () => {
-    row.classList?.add("is-done");
+  on(cb, "change", async (ev) => {
+    const liveCb = ev?.currentTarget || cb;
+    const liveRow = liveCb.closest?.(".sh-hw-row") || row;
+    liveRow.classList?.add("is-done");
     let ok = false;
     try {
       ok = await store.toggleHomework(hw, true);
@@ -301,8 +306,8 @@ function renderHwItem(hw, today, store) {
       ok = false;
     }
     if (!ok) {
-      cb.checked = !!hw.completed;
-      row.classList?.remove("is-done");
+      liveCb.checked = !!hw.completed;
+      liveRow.classList?.remove("is-done");
     }
   });
   row.appendChild(cb);
@@ -360,29 +365,34 @@ function renderHwItem(hw, today, store) {
     dateWrap.appendChild(clearBtn);
   }
 
-  async function applyDue(nextDue) {
-    dateInput.disabled = true;
-    dateChip.classList?.add("is-disabled");
-    if (clearBtn) clearBtn.disabled = true;
+  async function applyDue(nextDue, ev) {
+    const liveWrap = ev?.currentTarget?.closest?.(".sh-hw-date-wrap") || null;
+    const liveInput = liveWrap?.querySelector?.("input[type='date']") || dateInput;
+    const liveChip = liveWrap?.querySelector?.(".sh-date-chip") || dateChip;
+    const liveClear = liveWrap?.querySelector?.(".sh-date-clear") || clearBtn;
+    liveInput.disabled = true;
+    liveChip.classList?.add("is-disabled");
+    if (liveClear) liveClear.disabled = true;
     let ok = false;
     try {
       ok = await store.updateHomeworkDue(hw, nextDue);
     } catch (_) {
       ok = false;
     } finally {
-      if (!ok) dateInput.value = hw.due || "";
-      dateInput.disabled = false;
-      dateChip.classList?.remove("is-disabled");
-      if (clearBtn) clearBtn.disabled = false;
+      if (!ok) liveInput.value = hw.due || "";
+      liveInput.disabled = false;
+      liveChip.classList?.remove("is-disabled");
+      if (liveClear) liveClear.disabled = false;
     }
   }
 
-  on(dateInput, "change", () => {
-    applyDue(dateInput.value || "");
+  on(dateInput, "change", (ev) => {
+    const liveInput = ev?.currentTarget || dateInput;
+    applyDue(liveInput.value || "", ev);
   });
   if (clearBtn) {
-    on(clearBtn, "click", () => {
-      applyDue("");
+    on(clearBtn, "click", (ev) => {
+      applyDue("", ev);
     });
   }
   row.appendChild(dateWrap);

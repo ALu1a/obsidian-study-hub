@@ -253,3 +253,46 @@ test("P2 domPatch: updateTabIndicator drives transform only, and reduced-motion 
     globalThis.document = prevDoc;
   }
 });
+
+test("P2 domPatch: focused checkbox still syncs checked state and delivers live currentTarget on morph", () => {
+  const prevDoc = globalThis.document;
+  const parent = new MiniNode("div");
+  const seen = [];
+
+  const mkRow = (done) => {
+    const cb = setKey(new MiniNode("input"), "cb-1");
+    cb.type = "checkbox";
+    cb.checked = done;
+    on(cb, "change", function (ev) {
+      const live = ev?.currentTarget || this;
+      seen.push({ liveIsFirst: live === firstCb, checked: live.checked });
+    });
+    return cb;
+  };
+
+  const firstCb = mkRow(false);
+  patchChildren(parent, [firstCb]);
+
+  globalThis.document = { activeElement: firstCb };
+  try {
+    // 1st click: check -> morph with done=true (while focused!)
+    firstCb.checked = true;
+    firstCb.dispatch("change", { currentTarget: firstCb });
+    patchChildren(parent, [mkRow(true)]);
+    assert.equal(firstCb.checked, true);
+
+    // Morph back to done=false while checkbox still holds focus
+    patchChildren(parent, [mkRow(false)]);
+    assert.equal(firstCb.checked, false, "focused checkbox must NOT skip checked sync");
+
+    // 2nd click after morph: handler must read live DOM node, not discarded draft
+    firstCb.checked = true;
+    firstCb.dispatch("change", { currentTarget: firstCb });
+    assert.deepEqual(seen, [
+      { liveIsFirst: true, checked: true },
+      { liveIsFirst: true, checked: true },
+    ]);
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});

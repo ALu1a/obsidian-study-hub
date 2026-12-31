@@ -168,8 +168,9 @@ function renderCourseCard(c, today, store, uiState, callbacks) {
     for (const [label, path] of docItems) {
       const mi = el("button", "sh-menu-item", escapeHtml(label));
       mi.type = "button";
-      on(mi, "click", () => {
-        docMenu.open = false;
+      on(mi, "click", (ev) => {
+        const liveMenu = ev?.currentTarget?.closest?.("details.sh-menu") || docMenu;
+        if (liveMenu) liveMenu.open = false;
         store.openFile(path);
       });
       menuPanel.appendChild(mi);

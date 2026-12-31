@@ -44,7 +44,7 @@ export function on(node, type, handler) {
     node.__shEvBound[type] = true;
     node.addEventListener(type, (ev) => {
       const fn = node.__shEv?.[type];
-      if (typeof fn === "function") return fn(ev);
+      if (typeof fn === "function") return fn.call(node, ev);
     });
   }
   return node;
@@ -61,7 +61,7 @@ function syncHandlers(fromEl, toEl) {
         fromEl.__shEvBound[type] = true;
         fromEl.addEventListener(type, (ev) => {
           const fn = fromEl.__shEv?.[type];
-          if (typeof fn === "function") return fn(ev);
+          if (typeof fn === "function") return fn.call(fromEl, ev);
         });
       }
     }
@@ -85,11 +85,28 @@ function syncHandlersTree(fromEl, toEl) {
   }
 }
 
+const NON_TEXT_INPUT_TYPES = new Set([
+  "checkbox",
+  "radio",
+  "button",
+  "submit",
+  "reset",
+  "file",
+  "range",
+  "color",
+  "image",
+]);
+
 function isFocusedEditable(el) {
   if (typeof document === "undefined" || !document.activeElement) return false;
   if (el !== document.activeElement) return false;
   const tag = String(el.tagName || "").toUpperCase();
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+  if (tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (tag === "INPUT") {
+    const t = String(el.type || "text").toLowerCase();
+    return !NON_TEXT_INPUT_TYPES.has(t);
+  }
+  return false;
 }
 
 function syncLiveProps(fromEl, toEl, focusedEditable) {

@@ -185,7 +185,12 @@ class StudyHubShell {
   }
 
   _getScrollParent() {
-    return this.containerEl.closest(".view-content") || this.containerEl;
+    return (
+      this.containerEl.closest?.(".markdown-preview-view") ||
+      this.containerEl.closest?.(".sh-leaf-wrap") ||
+      this.containerEl.closest?.(".view-content") ||
+      this.containerEl
+    );
   }
 
   _saveCurrentScroll() {

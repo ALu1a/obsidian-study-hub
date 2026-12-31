@@ -220,11 +220,22 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
     const rq = kaoyanSummary.repairQueue;
     const focusCard = setKey(el("section", "sh-card sh-cc-primary"), "cc-ky-focus");
 
-    const weekHeading = cw.label && cw.label !== cw.week_id ? `${cw.week_id} · ${cw.label}` : cw.week_id;
+    const rawLabel = cw.label || cw.week_id;
+    const parenIdx = rawLabel.indexOf("（");
+    const mainLabel = parenIdx > 0 ? rawLabel.slice(0, parenIdx).trim() : rawLabel;
+    const subLabel = parenIdx > 0 ? rawLabel.slice(parenIdx + 1).replace(/）\s*$/, "").trim() : "";
+    const weekHeading = !mainLabel || mainLabel === cw.week_id
+      ? cw.week_id
+      : (mainLabel.includes(cw.week_id) ? mainLabel : `${cw.week_id} · ${mainLabel}`);
     const head = el("div", "sh-card-head");
+    const metaRight = [
+      subLabel,
+      cw.modeMeta.shortLabel,
+      cw.checklistTotal > 0 ? `${cw.checklistPct}%` : "",
+    ].filter(Boolean).join(" · ");
     head.innerHTML = `
       <div class="sh-card-title sh-cc-focus-title">${escapeHtml(kaoyanSummary.title)} · ${escapeHtml(weekHeading)}</div>
-      <div class="sh-muted-tag">${escapeHtml(cw.modeMeta.shortLabel)}${cw.checklistTotal > 0 ? ` · ${cw.checklistPct}%` : ""}</div>
+      <div class="sh-muted-tag sh-cc-focus-meta">${escapeHtml(metaRight)}</div>
     `;
     focusCard.appendChild(head);
 
@@ -256,15 +267,19 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
         cb.type = "checkbox";
         cb.className = "sh-checkbox";
         cb.checked = Boolean(item.done);
-        // 0ms 乐观更新 + 失败自动回滚
-        on(cb, "change", async () => {
-          const nextDone = Boolean(cb.checked);
+        // 0ms 乐观更新 + 失败自动回滚（始终绑定真实 DOM 节点，兼容 morph 复用）
+        on(cb, "change", async (ev) => {
+          const liveCb = ev?.currentTarget || cb;
+          const liveRow = liveCb.closest?.(".sh-hw-row") || row;
+          const liveCard = liveRow?.closest?.(".sh-card") || focusCard;
+          const liveBar = liveCard?.querySelector?.(".sh-bar-fill-kaoyan") || progressFillEl;
+          const nextDone = Boolean(liveCb.checked);
           const prevPct = cw.checklistPct;
-          row.classList?.toggle("is-done", nextDone);
-          if (progressFillEl && cw.checklistTotal > 0) {
+          liveRow.classList?.toggle("is-done", nextDone);
+          if (liveBar && cw.checklistTotal > 0) {
             const delta = nextDone === Boolean(item.done) ? 0 : (nextDone ? 1 : -1);
             const optPct = Math.round(((cw.checklistDone + delta) / cw.checklistTotal) * 100);
-            progressFillEl.style.width = `${optPct}%`;
+            liveBar.style.width = `${optPct}%`;
           }
           let ok = false;
           try {
@@ -273,9 +288,9 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
             ok = false;
           }
           if (!ok) {
-            cb.checked = Boolean(item.done);
-            row.classList?.toggle("is-done", Boolean(item.done));
-            if (progressFillEl) progressFillEl.style.width = `${prevPct}%`;
+            liveCb.checked = Boolean(item.done);
+            liveRow.classList?.toggle("is-done", Boolean(item.done));
+            if (liveBar) liveBar.style.width = `${prevPct}%`;
           }
         });
         row.appendChild(cb);
@@ -407,8 +422,10 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
         cb.checked = false;
         cb.title = "勾选后自动附完成日期并归档至 ## 已完成";
         // 0ms 乐观勾选 + 失败自动回滚
-        on(cb, "change", async () => {
-          row.classList?.add("is-done");
+        on(cb, "change", async (ev) => {
+          const liveCb = ev?.currentTarget || cb;
+          const liveRow = liveCb.closest?.(".sh-hw-row") || row;
+          liveRow.classList?.add("is-done");
           let ok = false;
           try {
             ok = await store.toggleHomework(hw, true);
@@ -416,8 +433,8 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
             ok = false;
           }
           if (!ok) {
-            cb.checked = !!hw.completed;
-            row.classList?.remove("is-done");
+            liveCb.checked = !!hw.completed;
+            liveRow.classList?.remove("is-done");
           }
         });
         row.appendChild(cb);
@@ -446,10 +463,21 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
     leftCol.appendChild(acadCard);
   }
 
-  // --- 右栏上（L3 聚焦微影卡）：15 秒机会分诊单条聚焦流 ---
-  const triageCard = setKey(el("section", `sh-card sh-triage-card ${inboxOpps.length ? "sh-triage-focus" : ""}`), "cc-triage");
+  // --- 右栏上（L3 聚焦微影卡）：15 秒机会分诊单条聚焦流（空队列时压缩为单行静默提示） ---
+  const triageCard = setKey(
+    el("section", `sh-card sh-triage-card ${inboxOpps.length ? "sh-triage-focus" : "is-empty"}`),
+    "cc-triage"
+  );
   const tHead = el("div", "sh-card-head");
-  tHead.appendChild(el("div", "sh-card-title", "15 秒机会分诊"));
+  tHead.appendChild(
+    el(
+      "div",
+      "sh-card-title",
+      inboxOpps.length
+        ? "15 秒机会分诊"
+        : `15 秒机会分诊 <span class="sh-muted-tag sh-triage-empty-hint">· 待分诊队列已清空</span>`
+    )
+  );
 
   const tHeadRight = el("div", "sh-triage-nav");
   if (inboxOpps.length > 0) {
@@ -496,9 +524,7 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
   tHead.appendChild(tHeadRight);
   triageCard.appendChild(tHead);
 
-  if (!inboxOpps.length) {
-    triageCard.appendChild(el("div", "sh-empty", "待分诊队列已清空。"));
-  } else {
+  if (inboxOpps.length) {
     const curIdx = Math.max(0, Math.min(Number(uiState.triageIdx || 0), inboxOpps.length - 1));
     const currentOpp = inboxOpps[curIdx];
     triageCard.appendChild(renderFocusedTriageItem(currentOpp, today, store, uiState, callbacks, { usedHours, capHours }));
@@ -719,42 +745,51 @@ function renderActiveOppRow(opp, store, uiState, callbacks) {
     const errEl = el("div", "sh-inline-error");
     errEl.style.display = "none";
 
-    const saveHours = async () => {
-      if (whIn.validity?.badInput) {
-        errEl.textContent = "自定周工时须为 0 至 20 之间的数字";
-        errEl.style.display = "";
+    const resolveHoursEls = (ev) => {
+      const liveDrawer = ev?.currentTarget?.closest?.(".sh-inline-drawer") || null;
+      return {
+        input: liveDrawer?.querySelector?.(".sh-input-hours") || whIn,
+        err: liveDrawer?.querySelector?.(".sh-inline-error") || errEl,
+      };
+    };
+
+    const saveHours = async (ev) => {
+      const { input, err } = resolveHoursEls(ev);
+      if (input.validity?.badInput) {
+        err.textContent = "自定周工时须为 0 至 20 之间的数字";
+        err.style.display = "";
         store._notify("自定周工时须为 0 至 20 之间的数字");
         return;
       }
-      const raw = whIn.value.trim();
+      const raw = input.value.trim();
       if (raw === "") {
         await runOpportunityAction(store, opp.id, "update-meta", { custom_weekly_hours: null }, {
           onSuccess: () => {
-            errEl.style.display = "none";
+            err.style.display = "none";
             uiState.editingHoursOppId = null;
           },
           onFailure: ({ failMessage }) => {
-            errEl.textContent = failMessage;
-            errEl.style.display = "";
+            err.textContent = failMessage;
+            err.style.display = "";
           },
         });
         return;
       }
       const num = Number(raw);
       if (!Number.isFinite(num) || num < 0 || num > 20) {
-        errEl.textContent = "自定周工时须在 0 至 20 小时之间";
-        errEl.style.display = "";
+        err.textContent = "自定周工时须在 0 至 20 小时之间";
+        err.style.display = "";
         store._notify("自定周工时须在 0 至 20 小时之间");
         return;
       }
       await runOpportunityAction(store, opp.id, "update-meta", { custom_weekly_hours: round1(num) }, {
         onSuccess: () => {
-          errEl.style.display = "none";
+          err.style.display = "none";
           uiState.editingHoursOppId = null;
         },
         onFailure: ({ failMessage }) => {
-          errEl.textContent = failMessage;
-          errEl.style.display = "";
+          err.textContent = failMessage;
+          err.style.display = "";
         },
       });
     };
@@ -762,27 +797,28 @@ function renderActiveOppRow(opp, store, uiState, callbacks) {
     on(whIn, "keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
-        saveHours();
+        saveHours(e);
       }
     });
 
     const saveWhBtn = el("button", "sh-btn sh-btn-primary sh-btn-sm", "保存工时");
     saveWhBtn.type = "button";
-    on(saveWhBtn, "click", saveHours);
+    on(saveWhBtn, "click", (ev) => saveHours(ev));
     hoursRow.appendChild(saveWhBtn);
 
     if (hasCustom) {
       const resetWhBtn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", "恢复默认");
       resetWhBtn.type = "button";
-      on(resetWhBtn, "click", async () => {
+      on(resetWhBtn, "click", async (ev) => {
+        const { err } = resolveHoursEls(ev);
         await runOpportunityAction(store, opp.id, "update-meta", { custom_weekly_hours: null }, {
           onSuccess: () => {
-            errEl.style.display = "none";
+            err.style.display = "none";
             uiState.editingHoursOppId = null;
           },
           onFailure: ({ failMessage }) => {
-            errEl.textContent = failMessage;
-            errEl.style.display = "";
+            err.textContent = failMessage;
+            err.style.display = "";
           },
         });
       });

@@ -151,13 +151,13 @@ export function renderOpportunityExplorer(container, store, uiState, callbacks) 
   on(search, "compositionstart", () => {
     isComposing = true;
   });
-  on(search, "compositionend", () => {
+  on(search, "compositionend", (ev) => {
     isComposing = false;
-    uiState.expQuery = search.value;
+    uiState.expQuery = (ev?.currentTarget || search).value;
     renderListHost();
   });
-  on(search, "input", () => {
-    uiState.expQuery = search.value;
+  on(search, "input", (ev) => {
+    uiState.expQuery = (ev?.currentTarget || search).value;
     if (!isComposing) {
       renderListHost();
     }
