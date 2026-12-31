@@ -6,6 +6,26 @@ import { ICONS } from "../icons.js";
 import { diffDays, getMockElapsedSec } from "../core.js";
 import { el, on, setKey, escapeHtml, matchFilter, getCourseDeckCount, formatClock, unloadQuizComponent } from "./shared.js";
 
+const DEFAULT_QUESTION_STATE_META = Object.freeze({ label: "未刷", tone: "muted" });
+const QUESTION_STATE_META = new Map([
+  ["mastered", { label: "已掌握", tone: "pine" }],
+  ["fuzzy", { label: "模糊", tone: "ochre" }],
+  ["wrong", { label: "错题", tone: "cinnabar" }],
+  ["unseen", DEFAULT_QUESTION_STATE_META],
+]);
+
+function safeRenderMarkdown(obsidianApi, app, markdown, targetEl, sourcePath, component) {
+  try {
+    Promise.resolve(
+      obsidianApi.MarkdownRenderer.render(app, markdown, targetEl, sourcePath, component)
+    ).catch((err) => {
+      console.warn("[study-hub] MarkdownRenderer.render failed:", err);
+    });
+  } catch (err) {
+    console.warn("[study-hub] MarkdownRenderer.render failed:", err);
+  }
+}
+
 function buildFilteredDeck(qz, progressMap) {
   let deck = (qz.allQuestions || []).filter(q => {
     if (!matchFilter(q, qz.filter, progressMap)) return false;
@@ -462,9 +482,8 @@ function renderQuizRunner(root, store, uiState, callbacks, obsidianApi) {
   uiState._quizRenderChild = renderComp;
 
   const qCard = el("article", "sh-card sh-quiz-card");
-  const curState = progressMap[cur.id]?.state || "unseen";
-  const stateLabel = { mastered: "已掌握", fuzzy: "模糊", wrong: "错题", unseen: "未刷" }[curState];
-  const stateTone = { mastered: "pine", fuzzy: "ochre", wrong: "cinnabar", unseen: "muted" }[curState];
+  const curState = progressMap[cur.id]?.state;
+  const { label: stateLabel, tone: stateTone } = QUESTION_STATE_META.get(curState) || DEFAULT_QUESTION_STATE_META;
   const prioBadge = cur.priority === "must"
     ? `<span class="sh-pill sh-pill-cinnabar">必考</span>`
     : cur.priority === "high"
@@ -480,14 +499,14 @@ function renderQuizRunner(root, store, uiState, callbacks, obsidianApi) {
   );
 
   const stemBox = el("div", "sh-quiz-stem markdown-rendered");
-  obsidianApi.MarkdownRenderer.render(store.app, cur.stem, stemBox, qz.sourcePath || "", renderComp);
+  safeRenderMarkdown(obsidianApi, store.app, cur.stem, stemBox, qz.sourcePath || "", renderComp);
   qCard.appendChild(stemBox);
 
   if (qz.revealed) {
     const ansWrap = el("div", "sh-quiz-answer");
     ansWrap.appendChild(el("div", "sh-quiz-ans-label", "参考答案与得分点"));
     const ansBody = el("div", "sh-quiz-ans-body markdown-rendered");
-    obsidianApi.MarkdownRenderer.render(store.app, cur.answer, ansBody, qz.sourcePath || "", renderComp);
+    safeRenderMarkdown(obsidianApi, store.app, cur.answer, ansBody, qz.sourcePath || "", renderComp);
     ansWrap.appendChild(ansBody);
     qCard.appendChild(ansWrap);
   }

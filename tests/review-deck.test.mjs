@@ -583,3 +583,267 @@ test("ReviewDeck #9: rapid double-click does not record duplicate mock runs", as
   assert.equal(recordCalls, 1);
   assert.equal(clearCalls, 1);
 });
+
+// ---- Issue #43: unknown / prototype-key / non-string question state fallback ----
+
+function renderQuizMetaHtml(stateValue, { hasEntry = true } = {}) {
+  const questions = createQuestions(["Q1"]);
+  const progressQuestions = hasEntry ? { Q1: { state: stateValue, attempts: 1 } } : {};
+  const store = {
+    app: {},
+    questionCache: new Map(),
+    state: {
+      today: "2026-12-30",
+      clozeMode: false,
+      courses: [],
+      mockTimer: { active: false },
+      studyProgress: { questions: progressQuestions, mockRuns: [] },
+    },
+    markQuestionState: async () => true,
+  };
+  const uiState = {
+    quiz: {
+      active: true,
+      course: "测试课程",
+      displayName: "测试课程",
+      sourcePath: "复习/测试课程/questions/刷题总汇.md",
+      allQuestions: questions,
+      filter: "all",
+      section: "全部",
+      shuffledOrder: null,
+      index: 0,
+      revealed: false,
+      ratingPending: false,
+    },
+  };
+  const container = new FakeElement("div");
+  renderReviewDeck(
+    container,
+    store,
+    uiState,
+    { rerender() {}, toggleCloze() {}, startQuiz() {} },
+    obsidianApi
+  );
+  const metaEls = container.findAll((node) => node.className === "sh-quiz-meta");
+  assert.equal(metaEls.length, 1, "expected exactly 1 sh-quiz-meta element");
+  return metaEls[0].innerHTML;
+}
+
+test("ReviewDeck #43: falls back to sh-pill-muted and 未刷 for unknown, prototype, and non-string states", () => {
+  const invalidStates = [
+    "unknown",
+    "",
+    "MASTERED",
+    "toString",
+    "constructor",
+    "__proto__",
+    "valueOf",
+    null,
+    undefined,
+    0,
+    123,
+    false,
+    {},
+    ["mastered"],
+  ];
+
+  for (const badState of invalidStates) {
+    const html = renderQuizMetaHtml(badState);
+    assert.match(
+      html,
+      /<span class="sh-pill sh-pill-muted">未刷<\/span>/,
+      `state ${String(badState)} should render muted 未刷 badge, got: ${html}`
+    );
+    assert.ok(!html.includes("undefined"), `state ${String(badState)} must not render undefined: ${html}`);
+    assert.ok(!html.includes("sh-pill-undefined"), `state ${String(badState)} must not render sh-pill-undefined: ${html}`);
+    assert.ok(!/function\s*\(/i.test(html), `state ${String(badState)} must not leak function source: ${html}`);
+  }
+
+  const missingHtml = renderQuizMetaHtml(undefined, { hasEntry: false });
+  assert.match(missingHtml, /<span class="sh-pill sh-pill-muted">未刷<\/span>/);
+  assert.ok(!missingHtml.includes("undefined"));
+});
+
+test("ReviewDeck #43: preserves expected pill tone and label for all valid question states", () => {
+  const expected = [
+    ["mastered", "pine", "已掌握"],
+    ["fuzzy", "ochre", "模糊"],
+    ["wrong", "cinnabar", "错题"],
+    ["unseen", "muted", "未刷"],
+  ];
+  for (const [state, tone, label] of expected) {
+    const html = renderQuizMetaHtml(state);
+    assert.match(
+      html,
+      new RegExp(`<span class="sh-pill sh-pill-${tone}">${label}</span>`),
+      `state "${state}" should render sh-pill-${tone} ${label}, got: ${html}`
+    );
+  }
+});
+
+// ---- Issue #44: MarkdownRenderer.render sync throw / async rejection / undefined return ----
+
+async function flushAsyncRejections() {
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+}
+
+function createMarkdownRenderHarness(renderFn, { revealed = true } = {}) {
+  const questions = createQuestions(["Q1"]);
+  const store = {
+    app: {},
+    questionCache: new Map(),
+    state: {
+      today: "2026-12-30",
+      clozeMode: false,
+      courses: [],
+      mockTimer: { active: false },
+      studyProgress: { questions: {}, mockRuns: [] },
+    },
+    markQuestionState: async () => true,
+  };
+  const uiState = {
+    quiz: {
+      active: true,
+      course: "测试课程",
+      displayName: "测试课程",
+      sourcePath: "复习/测试课程/questions/刷题总汇.md",
+      allQuestions: questions,
+      filter: "all",
+      section: "全部",
+      shuffledOrder: null,
+      index: 0,
+      revealed,
+      ratingPending: false,
+    },
+  };
+  const customObsidianApi = {
+    Component: obsidianApi.Component,
+    MarkdownRenderer: { render: renderFn },
+  };
+  const container = new FakeElement("div");
+  renderReviewDeck(
+    container,
+    store,
+    uiState,
+    { rerender() {}, toggleCloze() {}, startQuiz() {} },
+    customObsidianApi
+  );
+  return container;
+}
+
+function trackWarningsAndRejections(t) {
+  const warnings = [];
+  const unhandled = [];
+  const origWarn = console.warn;
+  console.warn = (...args) => {
+    warnings.push(args);
+  };
+  const onUnhandled = (reason) => {
+    unhandled.push(reason);
+  };
+  process.on("unhandledRejection", onUnhandled);
+  t.after(() => {
+    console.warn = origWarn;
+    process.off("unhandledRejection", onUnhandled);
+  });
+  return { warnings, unhandled };
+}
+
+test("ReviewDeck #44: catches async rejection from MarkdownRenderer.render for stem and revealed answer", async (t) => {
+  const { warnings, unhandled } = trackWarningsAndRejections(t);
+  let calls = 0;
+
+  const container = createMarkdownRenderHarness(
+    async (_app, md) => {
+      calls++;
+      throw new Error(`async fail: ${md}`);
+    },
+    { revealed: true }
+  );
+
+  await flushAsyncRejections();
+
+  assert.equal(calls, 2, "render should be called for both stem and answer");
+  assert.equal(unhandled.length, 0, "must not produce unhandledRejection");
+  assert.equal(warnings.length, 2, "both rejections should be logged via console.warn");
+  for (const args of warnings) {
+    assert.equal(args[0], "[study-hub] MarkdownRenderer.render failed:");
+    assert.ok(args[1] instanceof Error);
+  }
+  assert.ok(container.findButtonByText("1 会了"));
+  assert.ok(container.findButtonByText("2 模糊"));
+  assert.ok(container.findButtonByText("3 错题重练"));
+  assert.ok(container.findButtonByText("上一题"));
+  assert.ok(container.findButtonByText("跳过"));
+});
+
+test("ReviewDeck #44: catches async rejection when answer is hidden and still renders reveal button", async (t) => {
+  const { warnings, unhandled } = trackWarningsAndRejections(t);
+
+  const container = createMarkdownRenderHarness(
+    () => Promise.reject(new Error("stem async fail")),
+    { revealed: false }
+  );
+
+  await flushAsyncRejections();
+
+  assert.equal(unhandled.length, 0);
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0][0], "[study-hub] MarkdownRenderer.render failed:");
+  assert.ok(container.findButtonByText("展开答案（空格 Space）"));
+  assert.ok(container.findButtonByText("上一题"));
+  assert.ok(container.findButtonByText("跳过"));
+});
+
+test("ReviewDeck #44: catches synchronous throw from MarkdownRenderer.render without aborting dock render", async (t) => {
+  const { warnings, unhandled } = trackWarningsAndRejections(t);
+  let calls = 0;
+
+  const container = createMarkdownRenderHarness(
+    (_app, md) => {
+      calls++;
+      throw new Error(`sync throw: ${md}`);
+    },
+    { revealed: true }
+  );
+
+  await flushAsyncRejections();
+
+  assert.equal(calls, 2);
+  assert.equal(unhandled.length, 0);
+  assert.equal(warnings.length, 2);
+  for (const args of warnings) {
+    assert.equal(args[0], "[study-hub] MarkdownRenderer.render failed:");
+    assert.match(args[1].message, /^sync throw:/);
+  }
+  assert.ok(container.findButtonByText("1 会了"));
+  assert.ok(container.findButtonByText("2 模糊"));
+  assert.ok(container.findButtonByText("3 错题重练"));
+  assert.ok(container.findButtonByText("上一题"));
+  assert.ok(container.findButtonByText("跳过"));
+});
+
+test("ReviewDeck #44: handles undefined return from MarkdownRenderer.render cleanly", async (t) => {
+  const { warnings, unhandled } = trackWarningsAndRejections(t);
+  let calls = 0;
+
+  const container = createMarkdownRenderHarness(
+    () => {
+      calls++;
+      return undefined;
+    },
+    { revealed: true }
+  );
+
+  await flushAsyncRejections();
+
+  assert.equal(calls, 2);
+  assert.equal(unhandled.length, 0);
+  assert.equal(warnings.length, 0);
+  assert.ok(container.findButtonByText("1 会了"));
+  assert.ok(container.findButtonByText("2 模糊"));
+  assert.ok(container.findButtonByText("3 错题重练"));
+  assert.ok(container.findButtonByText("上一题"));
+  assert.ok(container.findButtonByText("跳过"));
+});
