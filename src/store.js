@@ -9,7 +9,10 @@ import {
   parseMockExamMeta,
   parseHomeworkIndex,
   matchHomeworkCourse,
-  detectEolAndBom,
+  splitCleanLines,
+  findHeadingRange,
+  insertAtSectionTop,
+  ensureHeadingSection,
   restoreEolAndBom,
   toggleHomeworkInMd,
   tidyCompletedInMd,
@@ -62,20 +65,9 @@ function normalizeStudyProgress(data) {
 
 function undoTidyInMd(markdown, movedItems) {
   if (!Array.isArray(movedItems) || !movedItems.length) return { changed: false, content: markdown };
-  const meta = detectEolAndBom(markdown);
-  const raw = String(markdown || "");
-  const clean = meta.bom ? raw.slice(1) : raw;
-  const lines = clean.replace(/\r\n/g, "\n").split("\n");
-
-  const doneStart = lines.findIndex(l => /^##\s+已完成/.test(l));
-  if (doneStart === -1) return { changed: false, content: markdown };
-  let doneEnd = lines.length;
-  for (let i = doneStart + 1; i < lines.length; i++) {
-    if (/^##\s+/.test(lines[i])) {
-      doneEnd = i;
-      break;
-    }
-  }
+  const { meta, lines } = splitCleanLines(markdown);
+  const doneRange = findHeadingRange(lines, /^##\s+已完成/);
+  if (!doneRange) return { changed: false, content: markdown };
 
   // Count how many times each newLine appears in movedItems vs in ## 已完成
   const expectedCounts = new Map();
@@ -83,7 +75,7 @@ function undoTidyInMd(markdown, movedItems) {
     expectedCounts.set(m.newLine, (expectedCounts.get(m.newLine) || 0) + 1);
   }
   const actualCounts = new Map();
-  for (let i = doneStart + 1; i < doneEnd; i++) {
+  for (let i = doneRange.start + 1; i < doneRange.end; i++) {
     if (expectedCounts.has(lines[i])) {
       actualCounts.set(lines[i], (actualCounts.get(lines[i]) || 0) + 1);
     }
@@ -96,7 +88,7 @@ function undoTidyInMd(markdown, movedItems) {
 
   const removeIndices = [];
   const remaining = new Map(expectedCounts);
-  for (let i = doneStart + 1; i < doneEnd; i++) {
+  for (let i = doneRange.start + 1; i < doneRange.end; i++) {
     const cnt = remaining.get(lines[i]) || 0;
     if (cnt > 0) {
       removeIndices.push(i);
@@ -107,29 +99,8 @@ function undoTidyInMd(markdown, movedItems) {
     lines.splice(removeIndices[k], 1);
   }
 
-  let todoStart = lines.findIndex(l => /^##\s+待完成/.test(l));
-  if (todoStart === -1) {
-    if (lines.length && lines[lines.length - 1].trim() !== "") lines.push("");
-    lines.push("## 待完成");
-    todoStart = lines.length - 1;
-  }
-  let todoEnd = lines.length;
-  for (let i = todoStart + 1; i < lines.length; i++) {
-    if (/^##\s+/.test(lines[i])) {
-      todoEnd = i;
-      break;
-    }
-  }
-  let insertIdx = todoStart + 1;
-  while (insertIdx < todoEnd && lines[insertIdx].trim() === "") {
-    insertIdx++;
-  }
-  const restoreLines = movedItems.map(m => m.oldLine);
-  if (insertIdx === todoStart + 1) {
-    lines.splice(insertIdx, 0, "", ...restoreLines);
-  } else {
-    lines.splice(insertIdx, 0, ...restoreLines);
-  }
+  ensureHeadingSection(lines, /^##\s+待完成/, "## 待完成");
+  insertAtSectionTop(lines, /^##\s+待完成/, movedItems.map(m => m.oldLine));
   return { changed: true, content: restoreEolAndBom(lines.join("\n"), meta) };
 }
 
@@ -402,18 +373,6 @@ export class StudyHubStore {
     });
   }
 
-  async loadPersistedState() {
-    if (!this.persistence || typeof this.persistence.loadData !== "function") return;
-    try {
-      const saved = await this.persistence.loadData();
-      if (saved && typeof saved === "object" && saved.mockTimer && typeof saved.mockTimer === "object") {
-        this.state.mockTimer = { active: false, ...saved.mockTimer };
-      }
-    } catch (e) {
-      console.warn("[study-hub] loadData failed:", e);
-    }
-  }
-
   async _persistMockTimer() {
     if (!this.persistence || typeof this.persistence.saveData !== "function") return false;
     const snapshot = { ...this.state.mockTimer };
@@ -600,50 +559,35 @@ export class StudyHubStore {
 
     const cleared = [];
     const errors = [];
+    const resolveRead = (res, filePath, currentVal, onOk, onMissing) => {
+      if (res.status === "ok") {
+        cleared.push(filePath);
+        return onOk(res.data);
+      }
+      if (res.status === "missing") {
+        cleared.push(filePath);
+        return onMissing();
+      }
+      errors.push({ path: filePath, error: res.error });
+      return currentVal;
+    };
 
-    let opportunities = this.state.opportunities;
-    if (oppRes.status === "ok") {
-      cleared.push(PATHS.oppFile);
-      opportunities = Array.isArray(oppRes.data.opportunities) ? oppRes.data.opportunities : [];
-    } else if (oppRes.status === "missing") {
-      cleared.push(PATHS.oppFile);
-      opportunities = [];
-    } else {
-      errors.push({ path: PATHS.oppFile, error: oppRes.error });
-    }
-
-    let preferences = this.state.preferences;
-    if (prefRes.status === "ok") {
-      cleared.push(PATHS.prefFile);
-      preferences = { ...DEFAULT_PREFS, ...prefRes.data };
-    } else if (prefRes.status === "missing") {
-      cleared.push(PATHS.prefFile);
-      preferences = { ...DEFAULT_PREFS };
-    } else {
-      errors.push({ path: PATHS.prefFile, error: prefRes.error });
-    }
-
-    let profileSnapshot = this.state.profileSnapshot;
-    if (snapRes.status === "ok") {
-      cleared.push(PATHS.snapFile);
-      profileSnapshot = snapRes.data;
-    } else if (snapRes.status === "missing") {
-      cleared.push(PATHS.snapFile);
-      profileSnapshot = null;
-    } else {
-      errors.push({ path: PATHS.snapFile, error: snapRes.error });
-    }
-
-    let insights = this.state.insights;
-    if (insRes.status === "ok") {
-      cleared.push(PATHS.insightFile);
-      insights = insRes.data;
-    } else if (insRes.status === "missing") {
-      cleared.push(PATHS.insightFile);
-      insights = null;
-    } else {
-      errors.push({ path: PATHS.insightFile, error: insRes.error });
-    }
+    const opportunities = resolveRead(
+      oppRes, PATHS.oppFile, this.state.opportunities,
+      d => (Array.isArray(d.opportunities) ? d.opportunities : []), () => []
+    );
+    const preferences = resolveRead(
+      prefRes, PATHS.prefFile, this.state.preferences,
+      d => ({ ...DEFAULT_PREFS, ...d }), () => ({ ...DEFAULT_PREFS })
+    );
+    const profileSnapshot = resolveRead(
+      snapRes, PATHS.snapFile, this.state.profileSnapshot,
+      d => d, () => null
+    );
+    const insights = resolveRead(
+      insRes, PATHS.insightFile, this.state.insights,
+      d => d, () => null
+    );
 
     if (commit) {
       this._applyReadErrorChanges({ cleared, errors });
@@ -1029,7 +973,7 @@ export class StudyHubStore {
       mergedOpps = res.opportunities;
       return {
         schema_version: 3,
-        ...(diskData && typeof diskData === "object" ? diskData : {}),
+        ...(diskData || {}),
         updated_at: nowIso,
         opportunities: res.opportunities,
       };
@@ -1074,7 +1018,7 @@ export class StudyHubStore {
           });
           return {
             schema_version: 3,
-            ...(diskData && typeof diskData === "object" ? diskData : {}),
+            ...(diskData || {}),
             updated_at: localIsoNow(),
             opportunities: restoredList,
           };
@@ -1094,15 +1038,15 @@ export class StudyHubStore {
     return true;
   }
 
-  async savePreferences(patch) {
+  async _mutatePreferences(buildPatch) {
     this.clearUndo();
     let nextPrefs = null;
     const res = await this._writeJson(PATHS.prefFile, (diskData) => {
-      const base = diskData && typeof diskData === "object" ? diskData : this.state.preferences;
+      const base = diskData || this.state.preferences;
       nextPrefs = {
         ...DEFAULT_PREFS,
         ...base,
-        ...patch,
+        ...buildPatch(base),
         updated_at: localIsoNow(),
       };
       return nextPrefs;
@@ -1113,11 +1057,12 @@ export class StudyHubStore {
     return true;
   }
 
+  async savePreferences(patch) {
+    return this._mutatePreferences(() => patch);
+  }
+
   async approveProposal(proposal) {
-    this.clearUndo();
-    let nextPrefs = null;
-    const res = await this._writeJson(PATHS.prefFile, (diskData) => {
-      const base = diskData && typeof diskData === "object" ? diskData : this.state.preferences;
+    return this._mutatePreferences((base) => {
       const patches = Array.isArray(base.approved_profile_patches)
         ? [...base.approved_profile_patches]
         : [];
@@ -1131,41 +1076,18 @@ export class StudyHubStore {
           applied_at: null,
         });
       }
-      nextPrefs = {
-        ...DEFAULT_PREFS,
-        ...base,
-        approved_profile_patches: patches,
-        updated_at: localIsoNow(),
-      };
-      return nextPrefs;
+      return { approved_profile_patches: patches };
     });
-    if (!res.ok) return false;
-    this.state.preferences = nextPrefs;
-    this.emit();
-    return true;
   }
 
   async dismissProposal(proposalId) {
-    this.clearUndo();
-    let nextPrefs = null;
-    const res = await this._writeJson(PATHS.prefFile, (diskData) => {
-      const base = diskData && typeof diskData === "object" ? diskData : this.state.preferences;
+    return this._mutatePreferences((base) => {
       const cur = Array.isArray(base.dismissed_proposals)
         ? [...base.dismissed_proposals]
         : [];
       if (!cur.includes(proposalId)) cur.push(proposalId);
-      nextPrefs = {
-        ...DEFAULT_PREFS,
-        ...base,
-        dismissed_proposals: cur,
-        updated_at: localIsoNow(),
-      };
-      return nextPrefs;
+      return { dismissed_proposals: cur };
     });
-    if (!res.ok) return false;
-    this.state.preferences = nextPrefs;
-    this.emit();
-    return true;
   }
 
   // ---- Kaoyan Mutations (SSOT: 考研/data/kaoyan-state.json) ----
