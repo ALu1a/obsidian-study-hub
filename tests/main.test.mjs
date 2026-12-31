@@ -612,3 +612,22 @@ test("Issue #25: onLayoutReady skips sync and refresh after onunload, runs norma
     assert.equal(refreshCalls, 1);
   }
 });
+test("P2: shell keeps the same topbar, navigation, and tab nodes across render and tab switches", async (t) => {
+  const { plugin } = createLoadedPlugin(t);
+  await plugin.onload();
+  plugin.store.refresh = async () => true;
+  const { shell } = await mountTestShell(plugin, "command-center");
+  const topbar = shell._topbarEl;
+  const nav = shell._navEl;
+  const kaoyanEntry = shell._tabNodes.get("kaoyan");
+  shell.render();
+  assert.equal(shell._topbarEl, topbar);
+  assert.equal(shell._navEl, nav);
+  assert.equal(shell._tabNodes.get("kaoyan"), kaoyanEntry);
+  shell.switchTab("kaoyan");
+  assert.equal(shell._topbarEl, topbar, "topbar survives tab switch");
+  assert.equal(shell._navEl, nav, "navigation survives tab switch");
+  assert.equal(shell._tabNodes.get("kaoyan").btn, kaoyanEntry.btn, "tab button node reused");
+  assert.equal(kaoyanEntry.btn.classList.contains("is-active"), true);
+  shell.destroy();
+});
