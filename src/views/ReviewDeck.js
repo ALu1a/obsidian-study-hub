@@ -72,26 +72,7 @@ export function renderReviewDeck(container, store, uiState, callbacks, obsidianA
     return;
   }
 
-  // 顶部标题与全局挖空模式开关
-  const head = el("header", "sh-masthead");
-  const left = el("div", "sh-masthead-left");
-  left.appendChild(el("div", "sh-eyebrow", "期末复习作战室 · 唯一真源：各科 00_课程档案.md"));
-  left.appendChild(el("h2", "sh-title", `活跃课程（${state.courses.length} 门）`));
-  head.appendChild(left);
-
-  const acts = el("div", "sh-masthead-actions");
-  const clozeBtn = el(
-    "button",
-    `sh-btn ${state.clozeMode ? "sh-btn-primary" : "sh-btn-ghost"}`,
-    `${state.clozeMode ? ICONS.eyeOff(14) : ICONS.eye(14)}<span>${state.clozeMode ? "挖空背诵：已开启" : "开启 ==关键词== 挖空背诵"}</span>`
-  );
-  clozeBtn.type = "button";
-  clozeBtn.addEventListener("click", () => callbacks.toggleCloze());
-  acts.appendChild(clozeBtn);
-  head.appendChild(acts);
-  root.appendChild(head);
-
-  // 如果存在运行中的全局单例模拟考倒计时条，置顶显示
+  // 如果存在运行中的全局单例模拟考倒计时条，置顶显示（挖空模式开关已收进融合顶栏）
   if (state.mockTimer && state.mockTimer.active) {
     root.appendChild(renderMockTimerBar(store, uiState, callbacks));
   }
@@ -171,30 +152,40 @@ function renderCourseCard(c, today, store, uiState, callbacks) {
     <div class="sh-bar"><div class="sh-bar-fill" style="width:${pct}%"></div></div>
   `;
 
-  // 快捷入口行
-  const links = el("div", "sh-btn-row");
-  const addLinkBtn = (label, path, cls = "sh-btn sh-btn-ghost sh-btn-sm") => {
-    if (!path) return;
-    const b = el("button", cls, escapeHtml(label));
-    b.type = "button";
-    b.addEventListener("click", () => store.openFile(path));
-    links.appendChild(b);
-  };
-  addLinkBtn("课程档案", c.archivePath);
-  addLinkBtn("教材整理", c.textbookPath);
-  addLinkBtn("复习总整理", c.summaryPath);
-  addLinkBtn("原题库", c.questionBankPath);
-  card.appendChild(links);
+  // 底部行动条：左侧「资料档案 ▾」轻菜单收纳多枚文件入口，右侧仅留核心刷题与模考
+  const footerRow = el("div", "sh-course-footer sh-course-acts");
+  const docItems = [
+    ["课程档案", c.archivePath],
+    ["教材整理", c.textbookPath],
+    ["复习总整理", c.summaryPath],
+    ["原题库", c.questionBankPath],
+  ].filter(([, p]) => Boolean(p));
 
-  // 交互刷题与限时模考行
-  const actRow = el("div", "sh-btn-row sh-course-acts");
+  if (docItems.length) {
+    const docMenu = el("details", "sh-menu");
+    docMenu.appendChild(el("summary", "sh-btn sh-btn-ghost sh-btn-sm sh-menu-trigger", "资料档案 ▾"));
+    const menuPanel = el("div", "sh-menu-panel");
+    for (const [label, path] of docItems) {
+      const mi = el("button", "sh-menu-item", escapeHtml(label));
+      mi.type = "button";
+      mi.addEventListener("click", () => {
+        docMenu.open = false;
+        store.openFile(path);
+      });
+      menuPanel.appendChild(mi);
+    }
+    docMenu.appendChild(menuPanel);
+    footerRow.appendChild(docMenu);
+  }
+
+  const actRow = el("div", "sh-btn-row");
   if (c.questionBankPath) {
     const mwCount = getCourseDeckCount(store, c, "must-or-wrong");
     const launchFilter = mwCount > 0 ? "must-or-wrong" : "all";
     const launchCount = mwCount > 0 ? mwCount : qs.total;
     const launchLabel = launchFilter === "must-or-wrong"
-      ? `必考/错题开刷（${launchCount}）`
-      : `极速刷题（${launchCount}）`;
+      ? `开始刷题（${launchCount}）`
+      : `开始刷题（${launchCount}）`;
 
     const qBtn = el("button", "sh-btn sh-btn-primary sh-btn-sm", `${ICONS.play(13)}<span>${launchLabel}</span>`);
     qBtn.type = "button";
@@ -203,14 +194,14 @@ function renderCourseCard(c, today, store, uiState, callbacks) {
 
     const wrongCount = getCourseDeckCount(store, c, "wrong");
     if (wrongCount > 0) {
-      const wBtn = el("button", "sh-btn sh-btn-danger sh-btn-sm", `错题/模糊（${wrongCount}）`);
+      const wBtn = el("button", "sh-btn sh-btn-danger sh-btn-sm", `错题（${wrongCount}）`);
       wBtn.type = "button";
       wBtn.addEventListener("click", () => callbacks.startQuiz(c.course, "wrong"));
       actRow.appendChild(wBtn);
     }
   }
   if (c.mockExamPath) {
-    const mBtn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", `${ICONS.timer(13)}<span>限时模拟考</span>`);
+    const mBtn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", `${ICONS.timer(13)}<span>模考</span>`);
     mBtn.type = "button";
     mBtn.addEventListener("click", async () => {
       const curMt = store.state.mockTimer;
@@ -223,7 +214,8 @@ function renderCourseCard(c, today, store, uiState, callbacks) {
     });
     actRow.appendChild(mBtn);
   }
-  card.appendChild(actRow);
+  footerRow.appendChild(actRow);
+  card.appendChild(footerRow);
 
   // 覆盖运行中模考的内联二次确认
   if (uiState.mockOverwriteCourse === c.course && store.state.mockTimer?.active) {

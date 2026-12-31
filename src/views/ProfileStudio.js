@@ -48,12 +48,20 @@ export function renderProfileStudio(container, store, uiState) {
 
   const root = el("div", "sh-view sh-profile");
 
-  const head = el("header", "sh-masthead");
-  const left = el("div", "sh-masthead-left");
-  left.appendChild(el("div", "sh-eyebrow", "画像双向闭环 · 修改即时写入 preferences.json，下次日报生效"));
-  left.appendChild(el("h2", "sh-title", "个人画像与筛选策略控制室"));
-  head.appendChild(left);
-  root.appendChild(head);
+  // 出版物双栏设置页：左 180px 锚点目录 + 右 680px 单列最佳表单宽
+  const layout = el("div", "sh-profile-layout");
+  const toc = el("nav", "sh-profile-toc");
+  if (typeof toc.setAttribute === "function") {
+    toc.setAttribute("aria-label", "画像设置目录");
+  }
+  const contentCol = el("div", "sh-profile-content");
+
+  const sectionEls = [];
+  const registerSection = (id, label, secEl) => {
+    secEl.id = id;
+    sectionEls.push({ id, label, el: secEl });
+    contentCol.appendChild(secEl);
+  };
 
   // 1. 当前主画像摘要卡片（只读镜像）
   const sum = snap?.summary || {
@@ -66,7 +74,7 @@ export function renderProfileStudio(container, store, uiState) {
   const snapCard = el("section", "sh-card");
   snapCard.innerHTML = `
     <div class="sh-card-head">
-      <div class="sh-card-title">${ICONS.sliders(15)}<span>当前战略画像基线</span></div>
+      <div class="sh-card-title">${ICONS.sliders(15)}<span>战略画像基线</span></div>
       <span class="sh-muted-tag">主画像更新：${escapeHtml(snap?.profile_updated || "未同步")}</span>
     </div>
     <div class="sh-kv-grid">
@@ -77,7 +85,7 @@ export function renderProfileStudio(container, store, uiState) {
       <div class="sh-kv-wide"><strong>硬排除范围</strong>：${escapeHtml(sum.excluded_scope)}</div>
     </div>
   `;
-  root.appendChild(snapCard);
+  registerSection("sh-prof-baseline", "战略画像", snapCard);
 
   // 2. 数据驱动的画像演进提案（来自 insights.json）
   const approvedIds = new Set((prefs.approved_profile_patches || []).map(p => p.id));
@@ -161,7 +169,7 @@ export function renderProfileStudio(container, store, uiState) {
       )
     );
   }
-  root.appendChild(propCard);
+  registerSection("sh-prof-proposals", `演进提案${pendingProps.length ? ` (${pendingProps.length})` : ""}`, propCard);
 
   // 3. 实时策略控制台（移动端折叠为可展开面板且持久化状态，避免误触）
   const ctrlWrap = mobile ? el("details", "sh-card sh-details") : el("section", "sh-card");
@@ -317,7 +325,7 @@ export function renderProfileStudio(container, store, uiState) {
   ctrlBody.appendChild(msBox);
 
   ctrlWrap.appendChild(ctrlBody);
-  root.appendChild(ctrlWrap);
+  registerSection("sh-prof-strategy", "预算与偏好", ctrlWrap);
 
   // 4. 行为洞察（实时聚合 opportunities 6 态与去除原因）与演进日志
   const statusCounts = Object.fromEntries(OPP_STATUS_TABS.map(([k]) => [k, 0]));
@@ -369,7 +377,22 @@ export function renderProfileStudio(container, store, uiState) {
       logCard.appendChild(el("div", "sh-item-meta", `• ${escapeHtml(ln)}`));
     }
   }
-  root.appendChild(logCard);
+  registerSection("sh-prof-stats", "反馈与日志", logCard);
+
+  for (const s of sectionEls) {
+    const navBtn = el("button", "sh-toc-item", escapeHtml(s.label));
+    navBtn.type = "button";
+    navBtn.addEventListener("click", () => {
+      if (typeof s.el.scrollIntoView === "function") {
+        s.el.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    });
+    toc.appendChild(navBtn);
+  }
+
+  layout.appendChild(toc);
+  layout.appendChild(contentCol);
+  root.appendChild(layout);
 
   container.appendChild(root);
 }

@@ -85,8 +85,8 @@ export function renderHomeworkBoard(container, store, uiState, callbacks) {
 
   const root = el("div", "sh-view sh-hw");
 
-  // 头部进度标尺
-  const ruler = el("section", "sh-card sh-hw-ruler");
+  // 头部无框单行出版物指标带（接入融合顶栏，降级原塞满徽章的卡片标尺）
+  const ruler = el("section", "sh-hw-ruler");
   const rTop = el("div", "sh-card-head");
   const chips = el("div", "sh-badge-row");
   chips.appendChild(el("span", "sh-pill sh-pill-ochre", `待完成 ${activeTodo.length} 项`));
@@ -102,35 +102,23 @@ export function renderHomeworkBoard(container, store, uiState, callbacks) {
     chips.appendChild(el("span", "sh-pill sh-pill-cinnabar", `最近截止：${dated[0].due.slice(5)}（${tag}）`));
   }
   rTop.appendChild(chips);
-  rTop.appendChild(el("span", "sh-muted-tag", totalCount === 0 ? "暂无任务" : `总进度 ${pct}%`));
-  ruler.appendChild(rTop);
-  ruler.appendChild(el("div", "sh-bar", `<div class="sh-bar-fill sh-bar-pine" style="width:${pct}%"></div>`));
 
-  // 操作栏
-  const toolRow = el("div", "sh-btn-row sh-hw-tools");
-  const addToggle = el(
-    "button",
-    `sh-btn ${uiState.hwAddOpen ? "sh-btn-primary" : "sh-btn-ghost"} sh-btn-sm`,
-    `${ICONS.plus(13)}<span>${uiState.hwAddOpen ? "收起录入" : "快速录入作业"}</span>`
-  );
-  addToggle.type = "button";
-  addToggle.addEventListener("click", () => {
-    uiState.hwAddOpen = !uiState.hwAddOpen;
-    callbacks.rerender();
-  });
-  toolRow.appendChild(addToggle);
-
+  const rulerRight = el("div", "sh-btn-row");
+  rulerRight.appendChild(el("span", "sh-muted-tag", totalCount === 0 ? "暂无任务" : `总进度 ${pct}%`));
   if (misplaced.length > 0) {
-    const tidyBtn = el("button", "sh-btn sh-btn-pine sh-btn-sm", `${ICONS.archive(13)}<span>一键整理已勾选项（${misplaced.length}）</span>`);
+    const tidyBtn = el("button", "sh-btn sh-btn-pine sh-btn-sm", `${ICONS.archive(13)}<span>一键整理（${misplaced.length}）</span>`);
     tidyBtn.type = "button";
     tidyBtn.addEventListener("click", () => store.tidyCompletedHomeworks());
-    toolRow.appendChild(tidyBtn);
+    rulerRight.appendChild(tidyBtn);
   }
-  const openRaw = el("button", "sh-btn sh-btn-ghost sh-btn-sm", "打开索引原文");
+  const openRaw = el("button", "sh-link-btn is-muted", "索引原文");
   openRaw.type = "button";
   openRaw.addEventListener("click", () => store.openFile("作业/00-作业索引.md"));
-  toolRow.appendChild(openRaw);
-  ruler.appendChild(toolRow);
+  rulerRight.appendChild(openRaw);
+  rTop.appendChild(rulerRight);
+
+  ruler.appendChild(rTop);
+  ruler.appendChild(el("div", "sh-bar sh-bar-thin", `<div class="sh-bar-fill sh-bar-pine" style="width:${pct}%"></div>`));
   root.appendChild(ruler);
 
   // 快速录入表单（桌面/移动均按需展开，草稿持久化）

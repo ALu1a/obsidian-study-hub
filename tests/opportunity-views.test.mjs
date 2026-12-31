@@ -243,24 +243,32 @@ test("#18 CommandCenter triage and active cards format weekly_hours consistently
     makeOpp("a6", { status: "active", weekly_hours: [1, 3], user: { custom_weekly_hours: 0 } }),
   ];
   const store = makeStore(opps, { cap: 20 });
+  const uiState = {};
   const container = new FakeElement("div");
-  renderCommandCenter(container, store, {}, { switchTab() {}, rerender() {}, startQuiz() {} });
+  renderCommandCenter(container, store, uiState, { switchTab() {}, rerender() {}, startQuiz() {} });
 
   const allText = container.textContent;
   assert.ok(!allText.includes("undefinedh/周"), "must never render undefinedh/周");
   assert.ok(!allText.includes("工时待核"), "valid scalar/single-element must not fall back to 工时待核");
   assert.ok(!allText.includes("NaNh/周"), "NaN custom_weekly_hours must be ignored");
 
-  // 分诊卡
+  // 单条聚焦分诊流：默认只展开当前 1 条 + 底部队列预览，切条后逐条校验工时格式
   const triageItems = container.findAll(n => n.classList.contains("sh-triage-item"));
-  assert.equal(triageItems.length, 3);
+  assert.equal(triageItems.length, 1);
   assert.ok(triageItems[0].textContent.includes("1.5h/周"));
-  assert.ok(triageItems[1].textContent.includes("2.5h/周"));
-  assert.ok(triageItems[2].textContent.includes("1.2h/周（自定）"));
 
-  // 在研卡
+  const c2 = new FakeElement("div");
+  renderCommandCenter(c2, store, { triageIdx: 1 }, { switchTab() {}, rerender() {}, startQuiz() {} });
+  assert.ok(c2.find(n => n.classList.contains("sh-triage-item")).textContent.includes("2.5h/周"));
+
+  const c3 = new FakeElement("div");
+  renderCommandCenter(c3, store, { triageIdx: 2 }, { switchTab() {}, rerender() {}, startQuiz() {} });
+  assert.ok(c3.find(n => n.classList.contains("sh-triage-item")).textContent.includes("1.2h/周（自定）"));
+
+  // 在研卡：默认 0 常驻 <input>
   const activeRows = container.findAll(n => n.classList.contains("sh-item-row"));
   assert.equal(activeRows.length, 6);
+  assert.equal(container.findAll(n => n.tagName === "INPUT" && n.type !== "checkbox").length, 0);
   const metaText = (idx) => activeRows[idx].find(n => n.classList.contains("sh-item-meta")).textContent;
   assert.ok(metaText(0).includes("1.5h/周") && !metaText(0).includes("区间上限"));
   assert.ok(metaText(1).includes("2.5h/周") && !metaText(1).includes("区间上限"));
@@ -269,8 +277,11 @@ test("#18 CommandCenter triage and active cards format weekly_hours consistently
   assert.ok(metaText(4).includes("3h/周（区间上限）") && !metaText(4).includes("自定"));
   assert.ok(metaText(5).includes("0h/周（自定）"));
 
-  // NaN custom_weekly_hours 的输入框不应填 "NaN"
-  const a5Input = activeRows[4].find(n => n.tagName === "INPUT");
+  // 展开 a5 的工时抽屉后，NaN custom_weekly_hours 的输入框不应填 "NaN"
+  const cEdit = new FakeElement("div");
+  renderCommandCenter(cEdit, store, { editingHoursOppId: "a5" }, { switchTab() {}, rerender() {}, startQuiz() {} });
+  const a5Input = cEdit.find(n => n.classList.contains("sh-input-hours"));
+  assert.ok(a5Input);
   assert.equal(a5Input.value, "");
 });
 
@@ -403,7 +414,7 @@ test("#19 CommandCenter preserves confirmAdoptId/dismissingId on failure and cle
     },
   });
 
-  const uiState = { confirmAdoptId: "c1", dismissingId: "c1" };
+  const uiState = { confirmAdoptId: "c1", dismissingId: "c1", editingHoursOppId: "a1" };
   const container = new FakeElement("div");
   const rerender = () => {
     container.empty();

@@ -479,35 +479,48 @@ test("CommandCenter & KaoyanHub & main: render 3-card lightweight board, purge l
   };
   const callbacks = { switchTab: () => {}, rerender: () => {}, toggleCloze: () => {}, startQuiz: () => {} };
 
-  // CommandCenter: lightweight weekly summary, NO legacy gate/redline/quota/mistake terminology
+  // CommandCenter: single-source weekly focus card (no 3x repetition, no legacy gate terminology)
   const ccEl = createMockElement("div");
-  renderCommandCenter(ccEl, store, { calLayout: "agenda" }, callbacks);
+  renderCommandCenter(ccEl, store, { calLayout: "compact" }, callbacks);
   const ccMarkup = collectMarkup(ccEl);
-  assert.match(ccMarkup, /28 考研周度推进/);
+  assert.match(ccMarkup, /28 考研.*W03/);
   assert.match(ccMarkup, /本周考研推进/);
   assert.match(ccMarkup, /考纲灯树与待修/);
-  assert.match(ccMarkup, /考研节点/);
+  assert.equal(ccEl.querySelectorAll(".sh-cc-primary").length, 1, "CommandCenter must render exactly 1 Kaoyan weekly focus section");
+  assert.equal(ccEl.querySelectorAll("input").filter(i => i.type !== "checkbox").length, 0, "CommandCenter default state must have 0 text/number inputs");
   assert.doesNotMatch(ccMarkup, /考研门禁|下一考研门禁|禁止推进下一章|待清账轻错题|每日配额/);
 
-  // KaoyanHub: 3 core blocks (checklist+mode, chapter lamp tree, WIP<=2 repair queue) and zero legacy bloat
+  // KaoyanHub: unified week card + double-line lamp tree + WIP<=2 slot guardrails (default 0 permanent text inputs)
   const kyEl = createMockElement("div");
-  renderKaoyanHub(kyEl, store, {}, callbacks);
+  const kyUi = {};
+  renderKaoyanHub(kyEl, store, kyUi, callbacks);
   const kyMarkup = collectMarkup(kyEl);
-  assert.match(kyMarkup, /28 考研周度看板/);
+  assert.match(kyMarkup, /28 考研.*W03/);
   assert.match(kyMarkup, /Full \(60m\)/);
   assert.match(kyMarkup, /Micro \(25m\)/);
   assert.match(kyMarkup, /Skip \(免测\)/);
   assert.match(kyMarkup, /W03 周测卷/);
   assert.match(kyMarkup, /W03 归档报告/);
   assert.match(kyMarkup, /复制上下文/);
-  assert.match(kyMarkup, /保存备注/);
   assert.match(kyMarkup, /考纲灯树/);
   assert.match(kyMarkup, /W03-B2/);
   assert.match(kyMarkup, /下周待修队列/);
   assert.match(kyMarkup, /WIP ≤ 2/);
-  const marksInput = kyEl.querySelectorAll("input").find(i => i.type === "text");
-  assert.ok(marksInput, "expected optional paper marks input");
+  assert.equal(kyEl.querySelectorAll(".sh-wip-slot").length, 2, "KaoyanHub right column must display <=2 WIP slots");
+  assert.equal(kyEl.querySelectorAll("input").filter(i => i.type === "text").length, 0, "paper_marks must be read-only by default");
+  assert.match(kyMarkup, /2\.1× 分段点未用定义；2\.3☆ 隐函数漏 y'/);
+
+  // Clicking read-only marks row opens inline editor prefilled with existing value
+  const marksReadBtn = kyEl.querySelector(".sh-ky-marks-readonly");
+  assert.ok(marksReadBtn, "expected read-only paper marks trigger");
+  marksReadBtn.dispatch("click");
+  assert.equal(kyUi.kyMarksEditing, true);
+  const kyEditEl = createMockElement("div");
+  renderKaoyanHub(kyEditEl, store, kyUi, callbacks);
+  const marksInput = kyEditEl.querySelectorAll("input").find(i => i.type === "text");
+  assert.ok(marksInput, "expected paper marks input after clicking edit");
   assert.equal(marksInput.value, "2.1× 分段点未用定义；2.3☆ 隐函数漏 y'");
+  assert.match(collectMarkup(kyEditEl), /保存备注/);
   assert.doesNotMatch(kyMarkup, /硬门禁|防伪勤奋红线|禁止推进下一章|双赛道试水对比|周日清账|倒计时/);
 
   // Empty checklist & zero red lights edge case
@@ -648,8 +661,13 @@ test("Kaoyan regressions: paper_marks draft survives rerender, copy uses live dr
   assert.match(kyMarkup, /28 考研 &lt;信号 &amp; 自控&gt;/);
   assert.doesNotMatch(kyMarkup, /<信号/);
 
-  // 2) Typing unsaved paper_marks survives rerender AND Copy Context includes live text + triggers save
-  const marksInput = kyEl.querySelectorAll("input").find(i => i.type === "text");
+  // 2) Entering edit mode for paper_marks: unsaved draft survives rerender AND Copy Context includes live text + triggers save
+  const marksReadBtn = kyEl.querySelector(".sh-ky-marks-readonly");
+  assert.ok(marksReadBtn);
+  marksReadBtn.dispatch("click");
+  const kyEdit1 = createMockElement("div");
+  renderKaoyanHub(kyEdit1, store, uiState, callbacks);
+  const marksInput = kyEdit1.querySelectorAll("input").find(i => i.type === "text");
   marksInput.value = "2.4× 泰勒余项阶数错";
   marksInput.dispatch("input");
 
@@ -692,7 +710,7 @@ test("Kaoyan regressions: paper_marks draft survives rerender, copy uses live dr
   uiState.kyLampFilter = "yellow";
   const kyYellow = createMockElement("div");
   renderKaoyanHub(kyYellow, store, uiState, callbacks);
-  const chDetails = kyYellow.querySelectorAll("details");
+  const chDetails = kyYellow.querySelectorAll("details").filter(d => (d.className || "").includes("sh-ky-chapter"));
   assert.equal(chDetails.length, 1);
   assert.equal(chDetails[0].open, true, "filtered chapter must expand even if manually collapsed under all");
 

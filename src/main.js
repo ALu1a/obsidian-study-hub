@@ -19,7 +19,7 @@ const TABS = [
   { id: "review", label: "期末复习", icon: ICONS.book },
   { id: "homework", label: "作业实验", icon: ICONS.checkSquare },
   { id: "explorer", label: "机会库", icon: ICONS.inbox },
-  { id: "profile", label: "画像控制室", icon: ICONS.sliders },
+  { id: "profile", label: "画像", icon: ICONS.sliders },
 ];
 
 class StudyHubShell {
@@ -43,7 +43,9 @@ class StudyHubShell {
     this._unsubUndo = null;
     this._resizeObserver = null;
     this._rootEl = null;
+    this._topbarEl = null;
     this._navEl = null;
+    this._actionsEl = null;
     this._undoHost = null;
     this._bodyEl = null;
     this._keyHandler = (e) => this._onKeydown(e);
@@ -54,9 +56,18 @@ class StudyHubShell {
     this._rootEl = document.createElement("div");
     this._rootEl.className = `sh-root ${this.embedded ? "sh-embedded" : "sh-standalone"}`;
 
+    this._topbarEl = document.createElement("header");
+    this._topbarEl.className = "sh-topbar";
+
     this._navEl = document.createElement("nav");
     this._navEl.className = "sh-tabs";
     this._navEl.setAttribute("aria-label", "Study Hub 模块导航");
+
+    this._actionsEl = document.createElement("div");
+    this._actionsEl.className = "sh-topbar-actions";
+
+    this._topbarEl.appendChild(this._navEl);
+    this._topbarEl.appendChild(this._actionsEl);
 
     this._undoHost = document.createElement("div");
     this._undoHost.className = "sh-undo-host";
@@ -64,7 +75,7 @@ class StudyHubShell {
 
     this._bodyEl = document.createElement("div");
 
-    this._rootEl.appendChild(this._navEl);
+    this._rootEl.appendChild(this._topbarEl);
     this._rootEl.appendChild(this._undoHost);
     this._rootEl.appendChild(this._bodyEl);
     this.containerEl.appendChild(this._rootEl);
@@ -72,11 +83,13 @@ class StudyHubShell {
     const applyWidth = (w, allowRerender = false) => {
       if (!w || !this._rootEl) return;
       const prevNarrow = this.containerWidth > 0 && this.containerWidth <= 768;
+      const prevCompact = this.containerWidth > 0 && this.containerWidth < 760;
       this.containerWidth = w;
       this.uiState.shellWidth = w;
       this._rootEl.classList.toggle("sh-narrow", w <= 768);
+      this._rootEl.classList.toggle("sh-compact", w < 760);
       this._rootEl.classList.toggle("sh-tight", w <= 480);
-      if (allowRerender && prevNarrow !== (w <= 768) && this.store.state.loaded) {
+      if (allowRerender && (prevNarrow !== (w <= 768) || prevCompact !== (w < 760)) && this.store.state.loaded) {
         const activeEl = document.activeElement;
         if (!activeEl || !this._rootEl.contains(activeEl) || !["INPUT", "TEXTAREA"].includes(activeEl.tagName)) {
           this.render();
@@ -285,6 +298,78 @@ class StudyHubShell {
     this._undoHost.appendChild(undoBar);
   }
 
+  _renderTopbarActions(kySummary) {
+    if (!this._actionsEl) return;
+    this._actionsEl.empty();
+    const { state } = this.store;
+
+    const addPrimary = (html, onClick, extraCls = "sh-btn-primary") => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = `sh-btn ${extraCls} sh-btn-sm sh-topbar-cta`;
+      b.innerHTML = html;
+      b.addEventListener("click", onClick);
+      this._actionsEl.appendChild(b);
+      return b;
+    };
+
+    if (this.activeTab === "command-center") {
+      if (kySummary) {
+        addPrimary(`${ICONS.target(13)}<span>28 考研</span>`, () => this.switchTab("kaoyan"));
+      }
+    } else if (this.activeTab === "kaoyan") {
+      const cw = kySummary?.currentWeek;
+      if (cw?.exam_path) {
+        addPrimary(`${ICONS.fileText(13)}<span>打开周测卷</span>`, () => {
+          if (typeof this.store.hasFile === "function" && !this.store.hasFile(cw.exam_path)) {
+            this.store._notify(`${cw.week_id} 周测卷尚未生成（${cw.exam_path}）`, 4000);
+            return;
+          }
+          this.store.openFile(cw.exam_path);
+        });
+      }
+    } else if (this.activeTab === "review") {
+      addPrimary(
+        `${state.clozeMode ? ICONS.eyeOff(13) : ICONS.eye(13)}<span>${state.clozeMode ? "挖空：开" : "挖空背诵"}</span>`,
+        () => this.plugin.toggleClozeMode(),
+        state.clozeMode ? "sh-btn-primary" : "sh-btn-ghost"
+      );
+    } else if (this.activeTab === "homework") {
+      addPrimary(
+        `${ICONS.plus(13)}<span>${this.uiState.hwAddOpen ? "收起录入" : "新建作业"}</span>`,
+        () => {
+          this.uiState.hwAddOpen = !this.uiState.hwAddOpen;
+          this.render();
+        },
+        this.uiState.hwAddOpen ? "sh-btn-ghost" : "sh-btn-primary"
+      );
+    } else if (this.activeTab === "explorer") {
+      const usedHours = this.store.getActiveWeeklyHours();
+      const capHours = Number(state.preferences?.weekly_hours_cap || 6);
+      const tag = document.createElement("span");
+      tag.className = `sh-topbar-stat ${usedHours > capHours ? "sh-tone-text-cinnabar" : ""}`;
+      tag.textContent = `${usedHours}/${capHours}h/周`;
+      this._actionsEl.appendChild(tag);
+    } else if (this.activeTab === "profile") {
+      const updated = state.profileSnapshot?.profile_updated;
+      if (updated) {
+        const tag = document.createElement("span");
+        tag.className = "sh-topbar-stat";
+        tag.textContent = `更新 ${updated}`;
+        this._actionsEl.appendChild(tag);
+      }
+    }
+
+    const refBtn = document.createElement("button");
+    refBtn.type = "button";
+    refBtn.className = "sh-icon-btn";
+    refBtn.title = "刷新数据";
+    refBtn.setAttribute("aria-label", "刷新数据");
+    refBtn.innerHTML = ICONS.refresh(14);
+    refBtn.addEventListener("click", () => this.store.refresh());
+    this._actionsEl.appendChild(refBtn);
+  }
+
   render() {
     if (!this._rootEl || !this._navEl || !this._bodyEl) return;
 
@@ -293,7 +378,7 @@ class StudyHubShell {
       this._saveCurrentScroll();
     }
 
-    // 顶部统一导航 Tab 栏
+    // 一体化 46px 融合顶栏：左 6 Tab + 静默计数，右当前视图主行动 + 轻量刷新
     this._navEl.empty();
     const inboxCount = this.store.state.opportunities.filter(o => o.status === "inbox").length;
     const todoCount = this.store.state.homeworks.todo.filter(h => !h.completed).length;
@@ -304,14 +389,17 @@ class StudyHubShell {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = `sh-tab ${this.activeTab === t.id ? "is-active" : ""}`;
-      let badge = "";
-      if (t.id === "kaoyan" && kyRedCount > 0) badge = `<span class="sh-tab-badge is-accent">${kyRedCount}</span>`;
-      if (t.id === "homework" && todoCount > 0) badge = `<span class="sh-tab-badge">${todoCount}</span>`;
-      if (t.id === "explorer" && inboxCount > 0) badge = `<span class="sh-tab-badge is-accent">${inboxCount}</span>`;
-      btn.innerHTML = `${t.icon(14)}<span>${t.label}</span>${badge}`;
+      btn.setAttribute("aria-current", this.activeTab === t.id ? "page" : "false");
+      let countHtml = "";
+      if (t.id === "kaoyan" && kyRedCount > 0) countHtml = `<span class="sh-tab-count is-alert">${kyRedCount}</span>`;
+      if (t.id === "homework" && todoCount > 0) countHtml = `<span class="sh-tab-count">${todoCount}</span>`;
+      if (t.id === "explorer" && inboxCount > 0) countHtml = `<span class="sh-tab-count">${inboxCount}</span>`;
+      btn.innerHTML = `<span>${t.label}</span>${countHtml}`;
       btn.addEventListener("click", () => this.switchTab(t.id));
       this._navEl.appendChild(btn);
     }
+
+    this._renderTopbarActions(kySummary);
 
     this._bodyEl.empty();
     const callbacks = {

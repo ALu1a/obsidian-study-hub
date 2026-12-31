@@ -64,30 +64,6 @@ export function renderOpportunityExplorer(container, store, uiState, callbacks) 
 
   const root = el("div", "sh-view sh-exp");
 
-  // 头部
-  const head = el("header", "sh-masthead");
-  const left = el("div", "sh-masthead-left");
-  left.appendChild(el("div", "sh-eyebrow", "机会唯一实体库 · 自动四级去重与过期退役"));
-  left.appendChild(el("h2", "sh-title", `机会库（共 ${opps.length} 项）`));
-  head.appendChild(left);
-
-  const right = el("div", "sh-masthead-actions");
-  right.appendChild(
-    el(
-      "span",
-      `sh-pill ${usedHours > capHours ? "sh-pill-cinnabar" : usedHours >= capHours ? "sh-pill-ochre" : "sh-pill-muted"}`,
-      usedHours > capHours
-        ? `在研 ${usedHours}/${capHours}h（超 ${overHours}h）`
-        : `在研 ${usedHours}/${capHours}h（剩 ${remainHours}h）`
-    )
-  );
-  const profBtn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", `${ICONS.sliders(13)}<span>画像控制室</span>`);
-  profBtn.type = "button";
-  profBtn.addEventListener("click", () => callbacks.switchTab("profile"));
-  right.appendChild(profBtn);
-  head.appendChild(right);
-  root.appendChild(head);
-
   const overBudgetMsg = getBudgetWarningText({
     usedHours,
     capHours,
@@ -101,10 +77,10 @@ export function renderOpportunityExplorer(container, store, uiState, callbacks) 
     );
   }
 
-  // 6 态 Tab 条（移动端支持横滑）
-  const tabBar = el("div", "sh-subtabs");
+  // 6 态极简文本底线子 Tab（与顶栏拉开层级，消除三层厚工具条压迫）
+  const tabBar = el("div", "sh-subtabs sh-underline-tabs");
   for (const [k, label] of OPP_STATUS_TABS) {
-    const b = el("button", `sh-subtab ${uiState.expStatus === k ? "is-active" : ""}`);
+    const b = el("button", `sh-subtab sh-underline-tab ${uiState.expStatus === k ? "is-active" : ""}`);
     b.type = "button";
     const lblSpan = document.createElement("span");
     lblSpan.textContent = `${label} `;
@@ -148,17 +124,19 @@ export function renderOpportunityExplorer(container, store, uiState, callbacks) 
     }
   };
 
-  // 方向 + 搜索栏
-  const filterRow = el("div", "sh-filter-row");
+  // 单行紧致工具条：4 方向 L2 凹槽分段器 + 搜索框合二为一
+  const filterRow = el("div", "sh-filter-row sh-exp-toolbar");
+  const dirSeg = el("div", "sh-seg");
   for (const d of DIRECTIONS) {
-    const b = el("button", `sh-chip-btn ${uiState.expDir === d ? "is-active" : ""}`, d);
+    const b = el("button", `sh-seg-btn ${uiState.expDir === d ? "is-active" : ""}`, d);
     b.type = "button";
     b.addEventListener("click", () => {
       uiState.expDir = d;
       callbacks.rerender();
     });
-    filterRow.appendChild(b);
+    dirSeg.appendChild(b);
   }
+  filterRow.appendChild(dirSeg);
 
   const search = document.createElement("input");
   search.type = "search";
