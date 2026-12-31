@@ -55,16 +55,17 @@ export function matchHomeworkCourse(hwCourse, { courseKey, displayName } = {}) {
   return Boolean((key && hw === key) || (disp && hw === disp));
 }
 
+function makeValidLocalDate(y, mo, d) {
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+  const dt = new Date(y, mo - 1, d);
+  return dt.getFullYear() === y && dt.getMonth() === mo - 1 && dt.getDate() === d ? dt : null;
+}
+
 function isValidYmdDate(str) {
   if (typeof str !== "string") return false;
   const m = str.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (!m) return false;
-  const y = Number(m[1]);
-  const mo = Number(m[2]);
-  const d = Number(m[3]);
-  if (mo < 1 || mo > 12 || d < 1 || d > 31) return false;
-  const dt = new Date(y, mo - 1, d);
-  return dt.getFullYear() === y && dt.getMonth() === mo - 1 && dt.getDate() === d;
+  return Boolean(makeValidLocalDate(Number(m[1]), Number(m[2]), Number(m[3])));
 }
 
 export function isOppDeadlineExpired(opp, today = todayYMD()) {
@@ -87,7 +88,7 @@ export function parseYMD(ymd) {
   if (!ymd || typeof ymd !== "string") return null;
   const m = ymd.match(/(\d{4})-(\d{2})-(\d{2})/);
   if (!m) return null;
-  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return makeValidLocalDate(Number(m[1]), Number(m[2]), Number(m[3]));
 }
 
 export function diffDays(targetYMD, baseYMD = todayYMD()) {
@@ -126,7 +127,8 @@ export function normalizeDateStr(val) {
   }
   const m = String(val).match(/(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
   if (!m) return null;
-  return `${m[1]}-${String(m[2]).padStart(2, "0")}-${String(m[3]).padStart(2, "0")}`;
+  const formatted = `${m[1]}-${String(m[2]).padStart(2, "0")}-${String(m[3]).padStart(2, "0")}`;
+  return isValidYmdDate(formatted) ? formatted : null;
 }
 
 export function isExamFinished(examDate, examTime = "", now = new Date()) {
