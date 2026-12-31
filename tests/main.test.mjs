@@ -612,6 +612,7 @@ test("Issue #25: onLayoutReady skips sync and refresh after onunload, runs norma
     assert.equal(refreshCalls, 1);
   }
 });
+
 test("P2: shell keeps the same topbar, navigation, and tab nodes across render and tab switches", async (t) => {
   const { plugin } = createLoadedPlugin(t);
   await plugin.onload();
