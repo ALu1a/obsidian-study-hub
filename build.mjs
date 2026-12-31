@@ -13,6 +13,7 @@ const MODULE_ORDER = [
   "src/store.js",
   "src/views/shared.js",
   "src/views/CommandCenter.js",
+  "src/views/KaoyanHub.js",
   "src/views/ReviewDeck.js",
   "src/views/HomeworkBoard.js",
   "src/views/OpportunityExplorer.js",

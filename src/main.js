@@ -2,9 +2,10 @@
 
 import { Plugin, ItemView, MarkdownRenderChild, MarkdownRenderer, Notice, Component } from "obsidian";
 import { ICONS } from "./icons.js";
-import { diffDays, todayYMD, getMockElapsedSec } from "./core.js";
+import { diffDays, todayYMD, getMockElapsedSec, computeKaoyanSummary } from "./core.js";
 import { StudyHubStore } from "./store.js";
 import { renderCommandCenter } from "./views/CommandCenter.js";
+import { renderKaoyanHub } from "./views/KaoyanHub.js";
 import { renderReviewDeck } from "./views/ReviewDeck.js";
 import { renderHomeworkBoard } from "./views/HomeworkBoard.js";
 import { renderOpportunityExplorer } from "./views/OpportunityExplorer.js";
@@ -14,6 +15,7 @@ const VIEW_TYPE_HUB = "study-hub-view";
 
 const TABS = [
   { id: "command-center", label: "总指挥台", icon: ICONS.compass },
+  { id: "kaoyan", label: "28 考研", icon: ICONS.target },
   { id: "review", label: "期末复习", icon: ICONS.book },
   { id: "homework", label: "作业实验", icon: ICONS.checkSquare },
   { id: "explorer", label: "机会库", icon: ICONS.inbox },
@@ -295,12 +297,15 @@ class StudyHubShell {
     this._navEl.empty();
     const inboxCount = this.store.state.opportunities.filter(o => o.status === "inbox").length;
     const todoCount = this.store.state.homeworks.todo.filter(h => !h.completed).length;
+    const kySummary = computeKaoyanSummary(this.store.state.kaoyanState, this.store.state.today);
+    const kyRedCount = kySummary ? kySummary.repairQueue.redCount : 0;
 
     for (const t of TABS) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = `sh-tab ${this.activeTab === t.id ? "is-active" : ""}`;
       let badge = "";
+      if (t.id === "kaoyan" && kyRedCount > 0) badge = `<span class="sh-tab-badge is-accent">${kyRedCount}</span>`;
       if (t.id === "homework" && todoCount > 0) badge = `<span class="sh-tab-badge">${todoCount}</span>`;
       if (t.id === "explorer" && inboxCount > 0) badge = `<span class="sh-tab-badge is-accent">${inboxCount}</span>`;
       btn.innerHTML = `${t.icon(14)}<span>${t.label}</span>${badge}`;
@@ -320,6 +325,8 @@ class StudyHubShell {
       this._bodyEl.innerHTML = `<div class="sh-empty">正在载入全库数据…</div>`;
     } else if (this.activeTab === "command-center") {
       renderCommandCenter(this._bodyEl, this.store, this.uiState, callbacks);
+    } else if (this.activeTab === "kaoyan") {
+      renderKaoyanHub(this._bodyEl, this.store, this.uiState, callbacks);
     } else if (this.activeTab === "review") {
       renderReviewDeck(this._bodyEl, this.store, this.uiState, callbacks, { MarkdownRenderer, Component });
     } else if (this.activeTab === "homework") {
@@ -495,11 +502,16 @@ export default class StudyHubPlugin extends Plugin {
       this.openHubTab("command-center");
     });
 
-    // 6 个命令面板快捷入口
+    // 7 个命令面板快捷入口
     this.addCommand({
       id: "open-command-center",
       name: "打开总指挥台（Command Center）",
       callback: () => this.openHubTab("command-center"),
+    });
+    this.addCommand({
+      id: "open-kaoyan-hub",
+      name: "打开 28 考研周度看板（Kaoyan Hub）",
+      callback: () => this.openHubTab("kaoyan"),
     });
     this.addCommand({
       id: "open-review-deck",
@@ -543,9 +555,10 @@ export default class StudyHubPlugin extends Plugin {
     this.registerEvent(this.app.workspace.on("file-open", () => this._syncClozeLeafClasses()));
     this.registerEvent(this.app.workspace.on("layout-change", () => this._syncClozeLeafClasses()));
 
-    // 监听三模块文件及元数据缓存变更自动防抖刷新
+    // 监听四模块文件及元数据缓存变更自动防抖刷新
     const watchedPath = (p) =>
       typeof p === "string" && (
+        p.startsWith("考研/") ||
         p.startsWith("复习/") ||
         p === "作业/00-作业索引.md" ||
         p.startsWith("日报/")
@@ -628,7 +641,10 @@ export default class StudyHubPlugin extends Plugin {
 
   _isClozeEligiblePath(filePath) {
     if (!filePath || typeof filePath !== "string") return false;
-    return /^复习\/[^/]+\/(?:notes|questions)\//.test(filePath);
+    return (
+      /^复习\/[^/]+\/(?:notes|questions)\//.test(filePath) ||
+      /^考研\/(?!planning\/|weekly\/)[^/]+\/(?:notes|problems|papers)\//.test(filePath)
+    );
   }
 
   _syncClozeLeafClasses() {
@@ -687,15 +703,29 @@ export default class StudyHubPlugin extends Plugin {
       mockPrefix = `${tag} ${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")} · `;
     }
 
+    const kySummary = computeKaoyanSummary(state.kaoyanState, state.today);
+    const hwCnt = state.homeworks.todo.filter(h => !h.completed).length;
+    const inboxCnt = state.opportunities.filter(o => o.status === "inbox").length;
+    const activeCnt = state.opportunities.filter(o => o.status === "active").length;
+    const clozeTag = state.clozeMode ? " · 挖空中" : "";
+
+    if (kySummary) {
+      const cw = kySummary.currentWeek;
+      const rq = kySummary.repairQueue;
+      const tot = kySummary.totals;
+      const kyPart = `28研 ${cw.week_id}`;
+      const tailPart = rq.redCount > 0
+        ? ` · 待修:${rq.redCount}`
+        : (tot.total > 0 ? ` · 绿:${tot.green}/${tot.total}` : "");
+      this.statusBarEl.setText(`${mockPrefix}${kyPart}${tailPart} · 作业:${hwCnt} · 机会:${activeCnt}/${inboxCnt}${clozeTag}`);
+      return;
+    }
+
     const nextExam = state.courses.find(c => c.examDate && !c.examPassed);
     const hasScheduledExam = state.courses.some(c => Boolean(c.examDate));
     const examPart = nextExam
       ? `考:${diffDays(nextExam.examDate, state.today)}天`
       : (hasScheduledExam ? "考:完" : "考:待定");
-    const hwCnt = state.homeworks.todo.filter(h => !h.completed).length;
-    const inboxCnt = state.opportunities.filter(o => o.status === "inbox").length;
-    const activeCnt = state.opportunities.filter(o => o.status === "active").length;
-    const clozeTag = state.clozeMode ? " · 挖空中" : "";
     this.statusBarEl.setText(`${mockPrefix}${examPart} · 作业:${hwCnt} · 机会:${activeCnt}/${inboxCnt}${clozeTag}`);
   }
 }

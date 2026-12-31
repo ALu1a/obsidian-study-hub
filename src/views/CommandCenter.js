@@ -7,6 +7,7 @@ import {
   parseYMD,
   formatYMD,
   buildCalendarEvents,
+  computeKaoyanSummary,
   DISMISS_REASONS,
   isSafeExternalUrl,
   isOppDeadlineExpired,
@@ -46,8 +47,11 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
   const { state } = store;
   const today = state.today;
   const isMobile = isNarrow(uiState);
+  const kaoyanSummary = computeKaoyanSummary(state.kaoyanState, today);
+  const isKaoyanPrimary = Boolean(kaoyanSummary);
 
-  if (uiState.calMode == null) uiState.calMode = "all"; // "all" | "academic" | "active-opp"
+  if (uiState.calMode == null) uiState.calMode = "all"; // "all" | "academic" | "kaoyan" | "active-opp"
+  if (!isKaoyanPrimary && uiState.calMode === "kaoyan") uiState.calMode = "all";
   if (uiState.calLayout == null) uiState.calLayout = isMobile ? "agenda" : "grid";
   if (uiState.calWeekOffset == null) uiState.calWeekOffset = 0;
 
@@ -68,11 +72,23 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
 
   const masthead = el("header", "sh-masthead");
   const titleBlock = el("div", "sh-masthead-left");
-  titleBlock.appendChild(el("div", "sh-eyebrow", `学业与机会指挥台 · ${today}`));
+  titleBlock.appendChild(
+    el(
+      "div",
+      "sh-eyebrow",
+      isKaoyanPrimary ? `${escapeHtml(kaoyanSummary.title)} · 主指挥台 · ${escapeHtml(today)}` : `学业与机会指挥台 · ${escapeHtml(today)}`
+    )
+  );
   titleBlock.appendChild(el("h2", "sh-title", "今日作战总览"));
   masthead.appendChild(titleBlock);
 
   const actions = el("div", "sh-masthead-actions");
+  if (isKaoyanPrimary) {
+    const kyBtn = el("button", "sh-btn sh-btn-primary sh-btn-sm", `${ICONS.target(14)}<span>28 考研看板</span>`);
+    kyBtn.type = "button";
+    kyBtn.addEventListener("click", () => callbacks.switchTab("kaoyan"));
+    actions.appendChild(kyBtn);
+  }
   const refBtn = el("button", "sh-btn sh-btn-ghost", `${ICONS.refresh(14)}<span>刷新</span>`);
   refBtn.type = "button";
   refBtn.addEventListener("click", () => store.refresh());
@@ -94,59 +110,192 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
     kpiRow.appendChild(card);
   };
 
-  addKpi(
-    "下一场考试",
-    nextExam ? (examLeft === 0 ? "今日开考" : `剩 ${examLeft} 天`) : (hasScheduledExam ? "本季已考完" : "暂无已排考期"),
-    nextExam
-      ? `${nextExam.displayName || nextExam.course} · ${nextExam.examDate.slice(5)}`
-      : (hasScheduledExam ? "可前往复习室封存课程" : "当前课程均未设置考期"),
-    nextExam && examLeft <= 2 ? "cinnabar" : "indigo",
-    () => callbacks.switchTab("review")
-  );
-  addKpi(
-    "待交作业",
-    `${todoHws.length} 项`,
-    urgentHws.length ? `其中 ${urgentHws.length} 项 3 日内截止` : "暂无 3 日内紧急项",
-    urgentHws.length ? "ochre" : "pine",
-    () => callbacks.switchTab("homework")
-  );
-  addKpi(
-    "在研周工时",
-    `${usedHours} / ${capHours}h`,
-    usedHours > capHours
-      ? `在研 ${activeOpps.length} 项 · 已超上限 ${overHours}h`
-      : `在研 ${activeOpps.length} 项 · 剩 ${remainHours}h`,
-    usedHours > capHours ? "cinnabar" : "accent",
-    () => switchToExplorer(callbacks, "active", null)
-  );
-  addKpi(
-    "待分诊机会",
-    `${inboxOpps.length} 项`,
-    inboxOpps.length
-      ? (isMobile ? "15 秒一键采纳或去除" : "右栏 15 秒一键采纳或去除")
-      : "收件箱已清空",
-    inboxOpps.length ? "accent" : "pine",
-    () => switchToExplorer(callbacks, "inbox", null)
-  );
+  if (isKaoyanPrimary) {
+    const cw = kaoyanSummary.currentWeek;
+    const rq = kaoyanSummary.repairQueue;
+    const tot = kaoyanSummary.totals;
+
+    const weekVal = cw.checklistTotal > 0
+      ? `${cw.week_id} · ${cw.checklistDone}/${cw.checklistTotal}`
+      : `${cw.week_id} · 待定清单`;
+    const examTail = kaoyanSummary.examDaysLeft !== null && kaoyanSummary.examDaysLeft >= 0
+      ? ` · 初试参考约 ${kaoyanSummary.examDaysLeft} 天`
+      : "";
+    addKpi(
+      "本周考研推进",
+      weekVal,
+      `${cw.modeMeta.shortLabel}${examTail}`,
+      "kaoyan",
+      () => callbacks.switchTab("kaoyan")
+    );
+
+    const lampVal = tot.tested > 0
+      ? `绿灯 ${tot.green}/${tot.total}`
+      : `共 ${tot.total} 考点`;
+    const lampSub = rq.redCount > 0
+      ? `待修红/深红 ${rq.redCount}（WIP ≤ ${rq.wipLimit}）${rq.dueCount ? ` · 复测 ${rq.dueCount}` : ""}`
+      : rq.dueCount > 0
+        ? `无红灯 · 到期复测 ${rq.dueCount}`
+        : (tot.tested > 0 ? "当前无待修红灯" : "尚未开测，周六晚首轮周测");
+    addKpi(
+      "考纲灯树与待修",
+      lampVal,
+      lampSub,
+      rq.wipExceeded ? "cinnabar" : (rq.redCount > 0 ? "ochre" : "pine"),
+      () => callbacks.switchTab("kaoyan")
+    );
+
+    const hasAcadGuard = Boolean(nextExam) || todoHws.length > 0;
+    const guardVal = nextExam
+      ? (examLeft === 0 ? "今日期末" : `期末剩 ${examLeft} 天`)
+      : todoHws.length > 0
+        ? `待交 ${todoHws.length} 项`
+        : "全部清零";
+    const guardSub = nextExam
+      ? `${nextExam.displayName || nextExam.course}${todoHws.length ? ` · 另有 ${todoHws.length} 项作业` : ""}`
+      : todoHws.length > 0
+        ? (urgentHws.length ? `其中 ${urgentHws.length} 项 3 日内截止` : "本科作业护栏")
+        : "无本科期末与作业冲突";
+    addKpi(
+      "期末与作业护栏",
+      guardVal,
+      guardSub,
+      (nextExam && examLeft <= 2) || urgentHws.length ? "ochre" : (hasAcadGuard ? "indigo" : "pine"),
+      () => callbacks.switchTab(nextExam ? "review" : "homework")
+    );
+
+    addKpi(
+      "在研工时 · 机会",
+      `${usedHours} / ${capHours}h`,
+      usedHours > capHours
+        ? `超上限 ${overHours}h · 待分诊 ${inboxOpps.length}`
+        : `在研 ${activeOpps.length} · 待分诊 ${inboxOpps.length}`,
+      usedHours > capHours ? "cinnabar" : (inboxOpps.length ? "accent" : "pine"),
+      () => switchToExplorer(callbacks, inboxOpps.length ? "inbox" : "active", null)
+    );
+  } else {
+    addKpi(
+      "下一场考试",
+      nextExam ? (examLeft === 0 ? "今日开考" : `剩 ${examLeft} 天`) : (hasScheduledExam ? "本季已考完" : "暂无已排考期"),
+      nextExam
+        ? `${nextExam.displayName || nextExam.course} · ${nextExam.examDate.slice(5)}`
+        : (hasScheduledExam ? "可前往复习室封存课程" : "当前课程均未设置考期"),
+      nextExam && examLeft <= 2 ? "cinnabar" : "indigo",
+      () => callbacks.switchTab("review")
+    );
+    addKpi(
+      "待交作业",
+      `${todoHws.length} 项`,
+      urgentHws.length ? `其中 ${urgentHws.length} 项 3 日内截止` : "暂无 3 日内紧急项",
+      urgentHws.length ? "ochre" : "pine",
+      () => callbacks.switchTab("homework")
+    );
+    addKpi(
+      "在研周工时",
+      `${usedHours} / ${capHours}h`,
+      usedHours > capHours
+        ? `在研 ${activeOpps.length} 项 · 已超上限 ${overHours}h`
+        : `在研 ${activeOpps.length} 项 · 剩 ${remainHours}h`,
+      usedHours > capHours ? "cinnabar" : "accent",
+      () => switchToExplorer(callbacks, "active", null)
+    );
+    addKpi(
+      "待分诊机会",
+      `${inboxOpps.length} 项`,
+      inboxOpps.length
+        ? (isMobile ? "15 秒一键采纳或去除" : "右栏 15 秒一键采纳或去除")
+        : "收件箱已清空",
+      inboxOpps.length ? "accent" : "pine",
+      () => switchToExplorer(callbacks, "inbox", null)
+    );
+  }
   root.appendChild(kpiRow);
 
-  // 2. 四合一统一 DDL 日历（桌面网格 / 手机默认纵向时间线 + 一键切换）
+  // 1.5 首屏「28 考研周度推进」轻摘要卡
+  if (isKaoyanPrimary) {
+    const cw = kaoyanSummary.currentWeek;
+    const rq = kaoyanSummary.repairQueue;
+    const hero = el("section", "sh-card sh-ky-hero");
+    const weekHeading = cw.label && cw.label !== cw.week_id ? `${cw.week_id} · ${cw.label}` : cw.week_id;
+    const rangeTxt = cw.start && cw.end ? `${cw.start.slice(5)} ～ ${cw.end.slice(5)} · ` : "";
+    const progressTxt = cw.checklistTotal > 0
+      ? `本周清单 ${cw.checklistDone}/${cw.checklistTotal}`
+      : "本周 3–5 条章节任务待定";
+    hero.innerHTML = `
+      <div class="sh-card-head">
+        <div class="sh-card-title">${ICONS.target(15)}<span>28 考研周度推进 · ${escapeHtml(weekHeading)}</span></div>
+        <div class="sh-badge-row">
+          <span class="sh-pill sh-pill-kaoyan">${escapeHtml(cw.modeMeta.label)}</span>
+          ${rq.redCount > 0 ? `<span class="sh-pill sh-pill-${rq.wipExceeded ? "deepred" : "cinnabar"}">待修 ${rq.redCount}</span>` : ""}
+        </div>
+      </div>
+      <div class="sh-muted-line">${escapeHtml(rangeTxt)}${escapeHtml(progressTxt)} · ${escapeHtml(cw.modeMeta.desc)}</div>
+      ${cw.checklistTotal > 0 ? `<div class="sh-bar"><div class="sh-bar-fill sh-bar-fill-kaoyan" style="width:${cw.checklistPct}%"></div></div>` : ""}
+    `;
+
+    for (const note of kaoyanSummary.upcomingNotes) {
+      const prefix = note.isActiveNow ? "进行中" : `${note.daysUntil} 天后`;
+      hero.appendChild(
+        el(
+          "div",
+          "sh-ky-note-banner sh-mt-xs",
+          `${ICONS.calendar(13)}<span><strong>${escapeHtml(prefix)} · ${escapeHtml(note.title)}</strong>${note.note ? `：${escapeHtml(note.note)}` : ""}</span>`
+        )
+      );
+    }
+
+    const heroBtns = el("div", "sh-btn-row sh-mt-xs");
+    const b1 = el("button", "sh-btn sh-btn-primary sh-btn-sm", `${ICONS.target(13)}<span>进入 28 考研看板</span>`);
+    b1.type = "button";
+    b1.addEventListener("click", () => callbacks.switchTab("kaoyan"));
+    heroBtns.appendChild(b1);
+
+    const b2 = el("button", "sh-btn sh-btn-ghost sh-btn-sm", `${ICONS.book(13)}<span>阶段规划与复盘</span>`);
+    b2.type = "button";
+    b2.addEventListener("click", () => store.openFile(kaoyanSummary.links?.roadmap || "考研/planning/02_阶段规划与复盘.md"));
+    heroBtns.appendChild(b2);
+
+    const b3 = el("button", "sh-btn sh-btn-ghost sh-btn-sm", `${ICONS.scale(13)}<span>择校与考纲档案</span>`);
+    b3.type = "button";
+    b3.addEventListener("click", () => store.openFile(kaoyanSummary.links?.school || "考研/planning/01_择校与考纲档案.md"));
+    heroBtns.appendChild(b3);
+
+    hero.appendChild(heroBtns);
+    root.appendChild(hero);
+  }
+
+  // 2. 统一 DDL 日历（五合一 / 四合一；桌面网格 / 手机默认纵向时间线 + 一键切换）
   const calEvents = buildCalendarEvents(state.courses, state.homeworks.todo, state.opportunities, {
     today,
     mode: uiState.calMode,
+    kaoyanEvents: isKaoyanPrimary ? kaoyanSummary.calendarEvents : [],
   });
 
   const calCard = el("section", "sh-card sh-cal-card");
   const calHead = el("div", "sh-card-head");
-  calHead.appendChild(el("div", "sh-card-title", `${ICONS.calendar(15)}<span>四合一统一 DDL 日历</span>`));
+  calHead.appendChild(
+    el(
+      "div",
+      "sh-card-title",
+      `${ICONS.calendar(15)}<span>${isKaoyanPrimary ? "五合一统一 DDL 日历" : "四合一统一 DDL 日历"}</span>`
+    )
+  );
 
   const calControls = el("div", "sh-cal-controls");
   const modeGroup = el("div", "sh-seg");
-  for (const [mKey, mLabel] of [
-    ["all", "全部"],
-    ["academic", "仅考与作业"],
-    ["active-opp", "仅在研机会"],
-  ]) {
+  const modeOptions = isKaoyanPrimary
+    ? [
+        ["all", "全部"],
+        ["academic", "考研与学业"],
+        ["kaoyan", "仅考研"],
+        ["active-opp", "仅在研机会"],
+      ]
+    : [
+        ["all", "全部"],
+        ["academic", "仅考与作业"],
+        ["active-opp", "仅在研机会"],
+      ];
+  for (const [mKey, mLabel] of modeOptions) {
     const b = el("button", `sh-seg-btn ${uiState.calMode === mKey ? "is-active" : ""}`, mLabel);
     b.type = "button";
     b.addEventListener("click", () => {
@@ -178,11 +327,12 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
     el(
       "div",
       "sh-legend",
-      `<span class="sh-dot sh-dot-cinnabar">闭卷考</span>
+      `${isKaoyanPrimary ? `<span class="sh-dot sh-dot-kaoyan">考研节点</span>` : ""}
+       <span class="sh-dot sh-dot-cinnabar">闭卷考</span>
        <span class="sh-dot sh-dot-indigo">开卷考</span>
        <span class="sh-dot sh-dot-ochre">作业截止</span>
        <span class="sh-dot sh-dot-accent">机会截止</span>
-       <span class="sh-dot sh-dot-pine">已考</span>`
+       <span class="sh-dot sh-dot-pine">已考/已过</span>`
     )
   );
 
@@ -193,11 +343,64 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
   }
   root.appendChild(calCard);
 
-  // 3. 高效双栏执行区（左：今日执行；右：15 秒极速机会分诊收件箱）
+  // 3. 高效双栏执行区（考研主导：左栏本周考研摘要+期末作业护栏；右栏在研机会+15秒分诊）
   const split = el("div", "sh-split");
 
-  // --- 左栏：冲刺考期 + 在研机会 + 待交作业 ---
+  // --- 左栏 ---
   const leftCol = el("div", "sh-col");
+
+  if (isKaoyanPrimary) {
+    const cw = kaoyanSummary.currentWeek;
+    const rq = kaoyanSummary.repairQueue;
+    const kyMini = el("section", "sh-card");
+    const mHead = el("div", "sh-card-head");
+    mHead.appendChild(el("div", "sh-card-title", `${ICONS.target(15)}<span>本周考研摘要（${escapeHtml(cw.week_id)}）</span>`));
+    const openKy = el("button", "sh-btn sh-btn-ghost sh-btn-sm", "进入看板");
+    openKy.type = "button";
+    openKy.addEventListener("click", () => callbacks.switchTab("kaoyan"));
+    mHead.appendChild(openKy);
+    kyMini.appendChild(mHead);
+
+    const openTasks = cw.checklist.filter(it => !it.done);
+    if (openTasks.length) {
+      for (const it of openTasks.slice(0, 4)) {
+        kyMini.appendChild(
+          el(
+            "div",
+            "sh-item-row",
+            `<div class="sh-item-main">
+              <div class="sh-item-title"><span class="sh-pill sh-pill-muted">${escapeHtml(it.subject)}</span> ${escapeHtml(it.text)}</div>
+            </div>`
+          )
+        );
+      }
+    } else if (cw.checklistTotal > 0) {
+      kyMini.appendChild(el("div", "sh-muted-line", "本周清单已全部勾选完成。"));
+    } else {
+      kyMini.appendChild(el("div", "sh-muted-line", "本周 3–5 条章节任务待周初确定。"));
+    }
+
+    if (rq.wipPriority.length) {
+      kyMini.appendChild(el("div", "sh-field-label sh-mt-xs", `下周优先待修（WIP ≤ ${rq.wipLimit}）`));
+      for (const pt of rq.wipPriority) {
+        kyMini.appendChild(
+          el(
+            "div",
+            "sh-item-row",
+            `<div class="sh-item-main">
+              <div class="sh-item-title">
+                <span class="sh-pill sh-pill-${pt.statusMeta.tone}">${escapeHtml(pt.statusMeta.label)}</span>
+                <strong>${escapeHtml(pt.name)}</strong>
+                ${pt.paper_ref ? `<code class="sh-ky-paper-ref">${escapeHtml(pt.paper_ref)}</code>` : ""}
+              </div>
+              <div class="sh-item-meta">${escapeHtml(pt.chapterTitle)}${pt.last_error ? ` · ${escapeHtml(pt.last_error)}` : ""}</div>
+            </div>`
+          )
+        );
+      }
+    }
+    leftCol.appendChild(kyMini);
+  }
 
   if (nextExam) {
     const qs = nextExam.qStats || { total: 0, mastered: 0, wrong: 0, must: 0 };
@@ -238,6 +441,9 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
     sprint.appendChild(btnRow);
     leftCol.appendChild(sprint);
   }
+
+  // 考研主导模式：在研机会移入右栏顶部，左栏聚焦考研与学业护栏
+  const oppHostCol = isKaoyanPrimary ? null : leftCol;
 
   // 在研机会
   const activeCard = el("section", "sh-card");
@@ -395,9 +601,16 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
       activeCard.appendChild(row);
     }
   }
-  leftCol.appendChild(activeCard);
+  if (oppHostCol) {
+    oppHostCol.appendChild(activeCard);
+  }
 
-  // 待交作业（直接勾选自动归档至 ## 已完成）
+  // 待交作业（考研主导模式下清零后自动收拢为极简状态条）
+  if (isKaoyanPrimary && !todoHws.length) {
+    const hwCompact = el("section", "sh-card sh-ky-compact-guard");
+    hwCompact.innerHTML = `<div class="sh-card-head"><div class="sh-card-title">${ICONS.checkSquare(15)}<span>本科作业与实验</span></div><span class="sh-pill sh-pill-pine">全部清零</span></div>`;
+    leftCol.appendChild(hwCompact);
+  } else {
   const hwCard = el("section", "sh-card");
   const hwHead = el("div", "sh-card-head");
   hwHead.appendChild(el("div", "sh-card-title", `${ICONS.checkSquare(15)}<span>近期作业与实验（${todoHws.length}）</span>`));
@@ -446,10 +659,14 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
     }
   }
   leftCol.appendChild(hwCard);
+  }
   split.appendChild(leftCol);
 
-  // --- 右栏：15 秒极速机会分诊收件箱 ---
+  // --- 右栏：15 秒极速机会分诊收件箱（考研主导模式下先放在研机会再放分诊） ---
   const rightCol = el("div", "sh-col");
+  if (isKaoyanPrimary) {
+    rightCol.appendChild(activeCard);
+  }
   const triageCard = el("section", "sh-card sh-triage-card");
   const tHead = el("div", "sh-card-head");
   tHead.appendChild(el("div", "sh-card-title", `${ICONS.inbox(15)}<span>15 秒极速机会分诊（${inboxOpps.length}）</span>`));

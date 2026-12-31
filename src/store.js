@@ -17,6 +17,10 @@ import {
   updateHomeworkDueInMd,
   computeActiveWeeklyHours,
   applyOpportunityAction,
+  normalizeKaoyanState,
+  toggleKaoyanChecklistItemInState,
+  setKaoyanWeekModeInState,
+  setKaoyanPaperMarksInState,
 } from "./core.js";
 
 const PATHS = {
@@ -26,6 +30,7 @@ const PATHS = {
   snapFile: "日报/data/profile-snapshot.json",
   insightFile: "日报/data/insights.json",
   studyProgressFile: "复习/data/study-progress.json",
+  kaoyanStateFile: "考研/data/kaoyan-state.json",
 };
 
 const DEFAULT_PREFS = {
@@ -155,6 +160,7 @@ export class StudyHubStore {
       insights: null,
       reports: [],
       archivedReports: [],
+      kaoyanState: null,
       undoEntry: null,
       clozeMode: false,
       mockTimer: { active: false },
@@ -460,16 +466,18 @@ export class StudyHubStore {
   async refresh() {
     const gen = ++this._refreshGen;
     const today = todayYMD();
-    const [hwRes, spRes, oppRes] = await Promise.all([
+    const [hwRes, spRes, oppRes, kyRes] = await Promise.all([
       this._loadHomeworks(false),
       this._loadStudyProgress(false),
       this._loadOpportunityData(false),
+      this._loadKaoyanData(false),
     ]);
     if (gen !== this._refreshGen) return false;
 
     this._applyReadErrorChanges(hwRes);
     this._applyReadErrorChanges(spRes);
     this._applyReadErrorChanges(oppRes);
+    this._applyReadErrorChanges(kyRes);
 
     this.state.today = today;
     this.state.homeworks = hwRes.homeworks;
@@ -479,6 +487,7 @@ export class StudyHubStore {
     this.state.preferences = oppRes.preferences;
     this.state.profileSnapshot = oppRes.profileSnapshot;
     this.state.insights = oppRes.insights;
+    this.state.kaoyanState = kyRes.kaoyanState;
 
     const courseRes = await this._computeCourses();
     if (gen !== this._refreshGen) return false;
@@ -489,6 +498,29 @@ export class StudyHubStore {
     this.state.loaded = true;
     this.emit();
     return true;
+  }
+
+  async _loadKaoyanData(commit = true) {
+    const res = await this._readJson(PATHS.kaoyanStateFile);
+    const cleared = [];
+    const errors = [];
+
+    let kaoyanState = this.state.kaoyanState;
+    if (res.status === "ok") {
+      cleared.push(PATHS.kaoyanStateFile);
+      kaoyanState = normalizeKaoyanState(res.data);
+    } else if (res.status === "missing") {
+      cleared.push(PATHS.kaoyanStateFile);
+      kaoyanState = null;
+    } else {
+      errors.push({ path: PATHS.kaoyanStateFile, error: res.error });
+    }
+
+    if (commit) {
+      this._applyReadErrorChanges({ cleared, errors });
+      this.state.kaoyanState = kaoyanState;
+    }
+    return { kaoyanState, cleared, errors };
   }
 
   async _loadHomeworks(commit = true) {
@@ -1134,6 +1166,116 @@ export class StudyHubStore {
     this.state.preferences = nextPrefs;
     this.emit();
     return true;
+  }
+
+  // ---- Kaoyan Mutations (SSOT: 考研/data/kaoyan-state.json) ----
+
+  async toggleKaoyanChecklistItem(itemId, done) {
+    let result = null;
+    let nextState = null;
+    const res = await this._writeJson(PATHS.kaoyanStateFile, (diskData) => {
+      const base = diskData ? normalizeKaoyanState(diskData) : this.state.kaoyanState;
+      if (!base) return null;
+      result = toggleKaoyanChecklistItemInState(base, itemId, done, localIsoNow());
+      if (!result.changed) return null;
+      nextState = result.state;
+      return nextState;
+    });
+    if (!res.ok || !result?.changed || !nextState) return false;
+    this.state.kaoyanState = nextState;
+    this.emit();
+
+    const prevDone = result.prevDone;
+    const labelText = result.item?.text || "本周任务";
+    this.setUndo(done ? `已勾选「${labelText}」` : `已取消勾选「${labelText}」`, async () => {
+      let undoneState = null;
+      const uRes = await this._writeJson(PATHS.kaoyanStateFile, (diskData) => {
+        const base = diskData ? normalizeKaoyanState(diskData) : this.state.kaoyanState;
+        if (!base) return null;
+        const rev = toggleKaoyanChecklistItemInState(base, itemId, prevDone, localIsoNow());
+        if (!rev.changed) return null;
+        undoneState = rev.state;
+        return undoneState;
+      });
+      if (!uRes.ok || !undoneState) return false;
+      this.state.kaoyanState = undoneState;
+      this.emit();
+      return true;
+    });
+    return true;
+  }
+
+  async setKaoyanWeekMode(mode) {
+    let result = null;
+    let nextState = null;
+    const res = await this._writeJson(PATHS.kaoyanStateFile, (diskData) => {
+      const base = diskData ? normalizeKaoyanState(diskData) : this.state.kaoyanState;
+      if (!base) return null;
+      result = setKaoyanWeekModeInState(base, mode, localIsoNow());
+      if (!result.changed) return null;
+      nextState = result.state;
+      return nextState;
+    });
+    if (!res.ok || !result?.changed || !nextState) return false;
+    this.state.kaoyanState = nextState;
+    this.emit();
+
+    const prevMode = result.prevMode;
+    this.setUndo(`周测模式已切换为 ${mode.toUpperCase()}`, async () => {
+      let undoneState = null;
+      const uRes = await this._writeJson(PATHS.kaoyanStateFile, (diskData) => {
+        const base = diskData ? normalizeKaoyanState(diskData) : this.state.kaoyanState;
+        if (!base) return null;
+        const rev = setKaoyanWeekModeInState(base, prevMode, localIsoNow());
+        if (!rev.changed) return null;
+        undoneState = rev.state;
+        return undoneState;
+      });
+      if (!uRes.ok || !undoneState) return false;
+      this.state.kaoyanState = undoneState;
+      this.emit();
+      return true;
+    });
+    return true;
+  }
+
+  async saveKaoyanPaperMarks(paperMarks) {
+    let result = null;
+    let nextState = null;
+    const res = await this._writeJson(PATHS.kaoyanStateFile, (diskData) => {
+      const base = diskData ? normalizeKaoyanState(diskData) : this.state.kaoyanState;
+      if (!base) return null;
+      result = setKaoyanPaperMarksInState(base, paperMarks, localIsoNow());
+      if (!result.changed) return null;
+      nextState = result.state;
+      return nextState;
+    });
+    if (!res.ok || !result?.changed || !nextState) return false;
+    this.state.kaoyanState = nextState;
+    this.emit();
+
+    const prevMarks = result.prevMarks;
+    this.setUndo(result.paperMarks ? "已保存本周纸面三符提示" : "已清空本周纸面三符提示", async () => {
+      let undoneState = null;
+      const uRes = await this._writeJson(PATHS.kaoyanStateFile, (diskData) => {
+        const base = diskData ? normalizeKaoyanState(diskData) : this.state.kaoyanState;
+        if (!base) return null;
+        const rev = setKaoyanPaperMarksInState(base, prevMarks, localIsoNow());
+        if (!rev.changed) return null;
+        undoneState = rev.state;
+        return undoneState;
+      });
+      if (!uRes.ok || !undoneState) return false;
+      this.state.kaoyanState = undoneState;
+      this.emit();
+      return true;
+    });
+    return true;
+  }
+
+  hasFile(path) {
+    if (!path) return false;
+    return Boolean(this.app.vault.getAbstractFileByPath(path));
   }
 
   getActiveWeeklyHours() {

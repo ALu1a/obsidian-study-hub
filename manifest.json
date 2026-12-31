@@ -1,7 +1,7 @@
 {
   "id": "study-hub",
   "name": "Study Hub（学业与机会指挥台）",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "minAppVersion": "1.5.0",
   "description": "统一整合总工作台、期末复习刷题/挖空背诵、作业快录自动归档与每日机会分诊及画像控制室（桌面与移动端全兼容）。",
   "author": "ALu1a",
