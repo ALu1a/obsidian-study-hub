@@ -334,10 +334,7 @@ test("ReviewDeck #8: advances question and rerenders when markQuestionState retu
     initialStates: { A: "wrong", B: "wrong", C: "wrong" },
     index: 0,
     filter: "all",
-    markQuestionState: async (id, st, _opts, store) => {
-      store.state.studyProgress.questions[id] = { state: st, attempts: 2 };
-      return true;
-    },
+    markQuestionState: recordQuestionState,
   });
 
   await h.buttons.mastered.trigger("click");
@@ -349,6 +346,11 @@ test("ReviewDeck #8: advances question and rerenders when markQuestionState retu
   assert.equal(notices.length, 0);
 });
 
+async function recordQuestionState(id, st, _opts, store) {
+  store.state.studyProgress.questions[id] = { state: st, attempts: 2 };
+  return true;
+}
+
 // ---- Issue #20: filtered deck wrap-around on removal ----
 
 test("ReviewDeck #20: removing last item C in filtered deck [A, B, C] wraps index to 0", async () => {
@@ -357,10 +359,7 @@ test("ReviewDeck #20: removing last item C in filtered deck [A, B, C] wraps inde
     initialStates: { A: "wrong", B: "wrong", C: "wrong" },
     index: 2,
     filter: "wrong",
-    markQuestionState: async (id, st, _opts, store) => {
-      store.state.studyProgress.questions[id] = { state: st, attempts: 2 };
-      return true;
-    },
+    markQuestionState: recordQuestionState,
   });
 
   await h.buttons.mastered.trigger("click");
@@ -376,10 +375,7 @@ test("ReviewDeck #20: removing middle item B in filtered deck [A, B, C] keeps in
     initialStates: { A: "wrong", B: "wrong", C: "wrong" },
     index: 1,
     filter: "wrong",
-    markQuestionState: async (id, st, _opts, store) => {
-      store.state.studyProgress.questions[id] = { state: st, attempts: 2 };
-      return true;
-    },
+    markQuestionState: recordQuestionState,
   });
 
   await h.buttons.mastered.trigger("click");
@@ -395,10 +391,7 @@ test("ReviewDeck #20: removing first item A in filtered deck [A, B, C] keeps ind
     initialStates: { A: "wrong", B: "wrong", C: "wrong" },
     index: 0,
     filter: "wrong",
-    markQuestionState: async (id, st, _opts, store) => {
-      store.state.studyProgress.questions[id] = { state: st, attempts: 2 };
-      return true;
-    },
+    markQuestionState: recordQuestionState,
   });
 
   await h.buttons.mastered.trigger("click");
@@ -414,10 +407,7 @@ test("ReviewDeck #20: removing single item [A] sets index to 0", async () => {
     initialStates: { A: "wrong" },
     index: 0,
     filter: "wrong",
-    markQuestionState: async (id, st, _opts, store) => {
-      store.state.studyProgress.questions[id] = { state: st, attempts: 2 };
-      return true;
-    },
+    markQuestionState: recordQuestionState,
   });
 
   await h.buttons.mastered.trigger("click");
@@ -433,10 +423,7 @@ test("ReviewDeck #20: rating last item C while keeping it in filtered deck also 
     initialStates: { A: "wrong", B: "wrong", C: "wrong" },
     index: 2,
     filter: "wrong",
-    markQuestionState: async (id, st, _opts, store) => {
-      store.state.studyProgress.questions[id] = { state: st, attempts: 2 };
-      return true;
-    },
+    markQuestionState: recordQuestionState,
   });
 
   await h.buttons.fuzzy.trigger("click");

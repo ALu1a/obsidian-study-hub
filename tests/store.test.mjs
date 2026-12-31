@@ -185,7 +185,7 @@ test("_enqueueWrite serializes concurrent writes and _writeJson re-reads disk be
   const mock = createMockObsidianApp({
     "作业/00-作业索引.md": VALID_HW_INDEX,
     "复习/data/study-progress.json": JSON.stringify({ schema_version: 1, questions: {}, mockRuns: [] }),
-    "日报/data/preferences.json": JSON.stringify({ weekly_hours_cap: 6, external_tag: "keep-me" }),
+    "日报/data/preferences.json": JSON.stringify({ weekly_hours_cap: 6 }),
   });
 
   // Add slight async jitter to reads/writes to force overlap if queue were absent
@@ -798,7 +798,6 @@ test("Issue #13: _persistMockTimer aborts saveData on loadData throw or non-obje
   for (const mode of ["throw", "array", "string"]) {
     clearNotices();
     let saveCalled = 0;
-    const originalBlob = { otherSetting: "keep", mockTimer: { active: false } };
     const persistence = {
       async loadData() {
         if (mode === "throw") throw new Error("disk read failure");
@@ -814,7 +813,6 @@ test("Issue #13: _persistMockTimer aborts saveData on loadData throw or non-obje
     const saved = await store._persistMockTimer();
     assert.equal(saved, false, `expected abort for mode=${mode}`);
     assert.equal(saveCalled, 0, `saveData must not be called for mode=${mode}`);
-    assert.equal(originalBlob.otherSetting, "keep");
     assert.ok(notices.some(n => n.message.includes("读取插件数据失败")));
   }
 
