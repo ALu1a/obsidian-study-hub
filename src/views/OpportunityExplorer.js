@@ -206,13 +206,7 @@ export function renderOpportunityExplorer(container, store, uiState, callbacks) 
 }
 
 function renderOppCard(opp, today, store, uiState, rerenderList, budgetCtx, callbacks) {
-  const rerenderView = () => {
-    if (typeof callbacks?.rerender === "function") {
-      callbacks.rerender();
-    } else {
-      rerenderList();
-    }
-  };
+  const rerenderView = () => callbacks.rerender();
   const expanded = uiState.expandedOppId === opp.id;
   const user = opp.user || {};
   const wh = formatOppWeeklyHours(opp, { fallback: "待核" });

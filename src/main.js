@@ -5,6 +5,7 @@ import { ICONS } from "./icons.js";
 import { diffDays, todayYMD, getMockElapsedSec, computeKaoyanSummary } from "./core.js";
 import { patchChildren, flipMove, updateTabIndicator, withViewTransition, on } from "./domPatch.js";
 import { StudyHubStore } from "./store.js";
+import { formatClock, matchFilter, unloadQuizComponent } from "./views/shared.js";
 import { renderCommandCenter } from "./views/CommandCenter.js";
 import { renderKaoyanHub } from "./views/KaoyanHub.js";
 import { renderReviewDeck } from "./views/ReviewDeck.js";
@@ -174,14 +175,7 @@ class StudyHubShell {
   }
 
   _unloadQuizChild() {
-    if (this.uiState._quizRenderChild) {
-      try {
-        this.uiState._quizRenderChild.unload();
-      } catch (_) {
-        // ignore
-      }
-      this.uiState._quizRenderChild = null;
-    }
+    unloadQuizComponent(this.uiState);
   }
 
   _getScrollParent() {
@@ -281,13 +275,7 @@ class StudyHubShell {
       return;
     }
     const progressMap = this.store.state.studyProgress.questions || {};
-    const hasFilterHits = defaultFilter === "must"
-      ? questions.some(q => q.priority === "must")
-      : defaultFilter === "wrong"
-        ? questions.some(q => ["wrong", "fuzzy"].includes(progressMap[q.id]?.state))
-        : defaultFilter === "must-or-wrong"
-          ? questions.some(q => q.priority === "must" || ["wrong", "fuzzy"].includes(progressMap[q.id]?.state))
-          : true;
+    const hasFilterHits = questions.some(q => matchFilter(q, defaultFilter, progressMap));
 
     this.uiState.quiz = {
       active: true,
@@ -821,10 +809,7 @@ export default class StudyHubPlugin extends Plugin {
       new Notice(`「${mt.displayName || mt.course}」模拟考倒计时已归零（未自动交卷，请核对后手动交卷记录）`, 8000);
     }
     if (mt.running) {
-      const h = Math.floor(remain / 3600);
-      const m = Math.floor((remain % 3600) / 60);
-      const s = remain % 60;
-      const clockText = `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+      const clockText = formatClock(remain);
       const elapsedMinText = `已用 ${Math.floor(elapsed / 60)} 分钟`;
       document.querySelectorAll(".sh-root [data-sh-clock]").forEach((el) => {
         el.textContent = clockText;

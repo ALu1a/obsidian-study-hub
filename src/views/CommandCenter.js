@@ -20,6 +20,7 @@ import {
   escapeHtml,
   alertSvg,
   round1,
+  isNonNegFiniteHours,
   getOppDefaultWeeklyHoursUpper,
   getOppEffectiveWeeklyHours,
   formatOppWeeklyHours,
@@ -663,17 +664,14 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
 
 function renderActiveOppRow(opp, store, uiState, callbacks) {
   const row = setKey(el("div", "sh-item-row sh-active-opp-row"), `active-opp-${opp.id}`);
-  const hasCustom = opp.user
-    && typeof opp.user.custom_weekly_hours === "number"
-    && Number.isFinite(opp.user.custom_weekly_hours)
-    && opp.user.custom_weekly_hours >= 0;
+  const hasCustom = isNonNegFiniteHours(opp.user?.custom_weekly_hours);
   const defaultWh = getOppDefaultWeeklyHoursUpper(opp);
   const effWh = getOppEffectiveWeeklyHours(opp);
   const isRange = !hasCustom
     && Array.isArray(opp.weekly_hours)
     && opp.weekly_hours.length >= 2
-    && typeof opp.weekly_hours[0] === "number" && Number.isFinite(opp.weekly_hours[0]) && opp.weekly_hours[0] >= 0
-    && typeof opp.weekly_hours[1] === "number" && Number.isFinite(opp.weekly_hours[1]) && opp.weekly_hours[1] >= 0
+    && isNonNegFiniteHours(opp.weekly_hours[0])
+    && isNonNegFiniteHours(opp.weekly_hours[1])
     && opp.weekly_hours[0] !== opp.weekly_hours[1];
 
   const isEditing = uiState.editingHoursOppId === opp.id;
@@ -835,7 +833,7 @@ function renderActiveOppRow(opp, store, uiState, callbacks) {
   return row;
 }
 
-function renderFocusedTriageItem(opp, today, store, uiState, callbacks, budgetCtx = {}) {
+function renderFocusedTriageItem(opp, today, store, uiState, callbacks, budgetCtx) {
   const box = setKey(el("article", "sh-triage-item sh-triage-single"), `triage-item-${opp.id}`);
   const wh = formatOppWeeklyHours(opp, { fallback: "工时待核" });
   const cost = typeof opp.max_cny === "number" ? `≤${opp.max_cny}元` : "费用待核";
@@ -843,8 +841,8 @@ function renderFocusedTriageItem(opp, today, store, uiState, callbacks, budgetCt
   const fitTone = opp.fit_level === "direct" ? "pine" : "ochre";
   const isExpired = isOppDeadlineExpired(opp, today);
 
-  const usedHours = Number(budgetCtx.usedHours ?? store.getActiveWeeklyHours());
-  const capHours = Number(budgetCtx.capHours ?? store.state.preferences?.weekly_hours_cap ?? 6);
+  const usedHours = Number(budgetCtx.usedHours);
+  const capHours = Number(budgetCtx.capHours);
   const oppWh = getOppEffectiveWeeklyHours(opp);
   const budgetWarn = getBudgetWarningText({ usedHours, capHours, oppHours: oppWh, isAdopt: true });
 
@@ -1147,11 +1145,7 @@ function renderAgendaTimeline(events, today, store, uiState, callbacks) {
     );
     const items = el("div", "sh-agenda-events");
     for (const ev of list) {
-      const btn = el("button", `sh-ev-pill sh-ev-${ev.kind}`);
-      btn.type = "button";
-      btn.innerHTML = `<span class="sh-ev-badge">${escapeHtml(ev.badge)}</span><span class="sh-ev-title">${escapeHtml(ev.title)}</span>`;
-      on(btn, "click", () => openCalendarEvent(ev, store, callbacks));
-      items.appendChild(btn);
+      items.appendChild(createEventPill(ev, store, callbacks));
     }
     row.appendChild(items);
     wrap.appendChild(row);
@@ -1287,11 +1281,7 @@ function renderCalendarGrid(events, today, store, uiState, callbacks) {
 
       const evWrap = el("div", "sh-agenda-events sh-mt-xs");
       for (const ev of dayList) {
-        const pill = el("button", `sh-ev-pill sh-ev-${ev.kind}`);
-        pill.type = "button";
-        pill.innerHTML = `<span class="sh-ev-badge">${escapeHtml(ev.badge)}</span><span class="sh-ev-title">${escapeHtml(ev.title)}${ev.meta ? ` · ${escapeHtml(ev.meta)}` : ""}</span>`;
-        on(pill, "click", () => openCalendarEvent(ev, store, callbacks));
-        evWrap.appendChild(pill);
+        evWrap.appendChild(createEventPill(ev, store, callbacks, { includeMeta: true }));
       }
       drawer.appendChild(evWrap);
       wrap.appendChild(drawer);
@@ -1299,4 +1289,13 @@ function renderCalendarGrid(events, today, store, uiState, callbacks) {
   }
 
   return wrap;
+}
+
+function createEventPill(ev, store, callbacks, { includeMeta = false } = {}) {
+  const btn = el("button", `sh-ev-pill sh-ev-${ev.kind}`);
+  btn.type = "button";
+  const metaHtml = includeMeta && ev.meta ? ` · ${escapeHtml(ev.meta)}` : "";
+  btn.innerHTML = `<span class="sh-ev-badge">${escapeHtml(ev.badge)}</span><span class="sh-ev-title">${escapeHtml(ev.title)}${metaHtml}</span>`;
+  on(btn, "click", () => openCalendarEvent(ev, store, callbacks));
+  return btn;
 }

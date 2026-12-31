@@ -4,26 +4,7 @@
 import { Notice } from "obsidian";
 import { ICONS } from "../icons.js";
 import { diffDays, getMockElapsedSec } from "../core.js";
-import { el, on, setKey, escapeHtml, matchFilter, getCourseDeckCount } from "./shared.js";
-
-function formatClock(totalSec) {
-  const s = Math.max(0, Math.floor(totalSec));
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const r = s % 60;
-  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
-}
-
-function unloadQuizComponent(uiState) {
-  if (uiState && uiState._quizRenderChild) {
-    try {
-      uiState._quizRenderChild.unload();
-    } catch (_) {
-      // ignore
-    }
-    uiState._quizRenderChild = null;
-  }
-}
+import { el, on, setKey, escapeHtml, matchFilter, getCourseDeckCount, formatClock, unloadQuizComponent } from "./shared.js";
 
 function buildFilteredDeck(qz, progressMap) {
   let deck = (qz.allQuestions || []).filter(q => {

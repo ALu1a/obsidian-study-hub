@@ -58,7 +58,7 @@ export function getOppEffectiveWeeklyHours(opp) {
   return getOppDefaultWeeklyHoursUpper(opp);
 }
 
-function isNonNegFiniteHours(v) {
+export function isNonNegFiniteHours(v) {
   return typeof v === "number" && Number.isFinite(v) && v >= 0;
 }
 
@@ -164,4 +164,23 @@ export function getCourseDeckCount(store, course, filter) {
   }
   const progressMap = store.state.studyProgress?.questions || {};
   return cached.filter(q => matchFilter(q, filter, progressMap)).length;
+}
+
+export function formatClock(totalSec) {
+  const s = Math.max(0, Math.floor(totalSec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+}
+
+export function unloadQuizComponent(uiState) {
+  if (uiState && uiState._quizRenderChild) {
+    try {
+      uiState._quizRenderChild.unload();
+    } catch (_) {
+      // ignore
+    }
+    uiState._quizRenderChild = null;
+  }
 }
