@@ -329,18 +329,28 @@ function renderHwItem(hw, today, store) {
   row.appendChild(info);
 
   const dateWrap = el("div", "sh-hw-date-wrap");
+  const isUrgentDue = Boolean(hw.due && left !== null && left <= 2);
+  const dateChip = el(
+    "span",
+    `sh-date-chip${hw.due ? (isUrgentDue ? " is-urgent" : "") : " is-empty"}`
+  );
+  const chipLabel = hw.due ? hw.due.slice(5) : "设截止";
+  dateChip.innerHTML = `${ICONS.calendar(12)}<span class="sh-date-chip-text">${escapeHtml(chipLabel)}</span>`;
+
   const dateInput = document.createElement("input");
   dateInput.type = "date";
-  dateInput.className = "sh-date-inline";
+  dateInput.className = "sh-date-native sh-date-inline";
   dateInput.value = hw.due || "";
-  dateInput.title = "修改或清空截止日期";
-  dateWrap.appendChild(dateInput);
+  dateInput.title = hw.due ? `修改截止日期（当前 ${hw.due}）` : "设置截止日期";
+  dateInput.setAttribute("aria-label", hw.due ? `修改截止日期，当前 ${hw.due}` : "设置截止日期");
+  dateChip.appendChild(dateInput);
+  dateWrap.appendChild(dateChip);
 
   let clearBtn = null;
   if (hw.due) {
     clearBtn = document.createElement("button");
     clearBtn.type = "button";
-    clearBtn.className = "sh-btn sh-btn-ghost sh-btn-sm";
+    clearBtn.className = "sh-date-clear";
     clearBtn.title = "清空截止日期";
     clearBtn.setAttribute("aria-label", "清空截止日期");
     clearBtn.textContent = "×";
@@ -349,6 +359,7 @@ function renderHwItem(hw, today, store) {
 
   async function applyDue(nextDue) {
     dateInput.disabled = true;
+    dateChip.classList?.add("is-disabled");
     if (clearBtn) clearBtn.disabled = true;
     let ok = false;
     try {
@@ -358,6 +369,7 @@ function renderHwItem(hw, today, store) {
     } finally {
       if (!ok) dateInput.value = hw.due || "";
       dateInput.disabled = false;
+      dateChip.classList?.remove("is-disabled");
       if (clearBtn) clearBtn.disabled = false;
     }
   }
