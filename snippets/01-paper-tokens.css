@@ -51,7 +51,6 @@ body.theme-light,
 
   --paper-indigo: #31518A;
   --paper-indigo-bg: rgba(49, 81, 138, 0.085);
-  --paper-indigo-bg-hover: rgba(49, 81, 138, 0.14);
   --paper-indigo-border: rgba(49, 81, 138, 0.28);
 
   --paper-ochre: #945410;
@@ -155,7 +154,6 @@ body.theme-dark,
 
   --paper-indigo: #88B0E6;
   --paper-indigo-bg: rgba(136, 176, 230, 0.13);
-  --paper-indigo-bg-hover: rgba(136, 176, 230, 0.20);
   --paper-indigo-border: rgba(136, 176, 230, 0.30);
 
   --paper-ochre: #E3B066;
