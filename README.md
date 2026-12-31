@@ -23,11 +23,22 @@
 │   ├── main.js               # 插件生命周期、视图注册与代码块处理器
 │   ├── core.js               # 纯函数核心（题库解析、作业写回、日历归并、机会状态机）
 │   ├── store.js              # 跨端数据层（纯 Obsidian Vault API）
+│   ├── domPatch.js           # 零依赖 Keyed DOM Patch 与托管事件代理
 │   ├── icons.js              # 内联线性 SVG 图标
-│   └── views/                # 6 个核心视图模块
+│   └── views/                # 6 个核心视图模块 + shared.js 公共视图工具
 ├── tests/
+│   ├── bundle.test.mjs       # 打包产物加载、清单一致、CSS 平衡与移动端红线校验
 │   ├── core.test.mjs         # 核心纯函数单元测试
-│   └── store.test.mjs        # 数据层集成与撤销机制测试
+│   ├── display-guards.test.mjs # 展示边界与异常日期守卫测试
+│   ├── dom-patch.test.mjs    # Keyed DOM Patch、焦点保护与动效降级测试
+│   ├── homework-board.test.mjs # 作业板交互、错位已完成项与回滚测试
+│   ├── kaoyan.test.mjs       # 考研周度看板状态流转、Leitner 队列与只读保护测试
+│   ├── main.test.mjs         # 插件生命周期、刷题竞态与持久顶栏视图切换测试
+│   ├── opportunity-views.test.mjs # 机会工时格式化与操作失败回滚测试
+│   ├── p0-visual-contract.test.mjs # Paper+Ink 视觉令牌、字号阶梯与触控契约测试
+│   ├── profile-studio.test.mjs # 画像控制室偏好与提案交互测试
+│   ├── review-deck.test.mjs  # 刷题进度持久化、循环翻页与模拟考计时测试
+│   └── store.test.mjs        # 数据层集成、并发写锁与撤销机制测试
 ├── snippets/                 # 配套 Paper 风格 CSS Snippets（01–04）
 └── docs/
     └── 00-主页示例.md         # 配套 Homepage 主页笔记模板
@@ -52,7 +63,7 @@ npm run check
 
 仓库已配置 [GitHub Actions CI](.github/workflows/ci.yml)，在每次向 `main` 提交 PR 或推送时自动在 Node 22 与 Node 24 环境下运行 `npm run check`：
 
-- 核心纯函数与数据层集成单测（`tests/core.test.mjs`、`tests/store.test.mjs`）
+- 全量单元测试（`tests/*.test.mjs`，覆盖核心纯函数、数据层、DOM 补丁、主入口生命周期、视觉契约及各视图交互）
 - 打包产物加载与插件类导出冒烟测试（`tests/bundle.test.mjs`）
 - `manifest.json` 与 `package.json` 版本及必填字段一致性检查
 - `styles.css` 与 `snippets/*.css` 语法括号平衡检查

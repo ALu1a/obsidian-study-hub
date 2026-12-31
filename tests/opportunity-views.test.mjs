@@ -110,6 +110,7 @@ globalThis.document = {
   },
 };
 
+const { computeActiveWeeklyHours } = await import("../src/core.js");
 const { formatOppWeeklyHours, runOpportunityAction } = await import("../src/views/shared.js");
 const { renderCommandCenter } = await import("../src/views/CommandCenter.js");
 const { renderOpportunityExplorer } = await import("../src/views/OpportunityExplorer.js");
@@ -139,20 +140,7 @@ function makeStore(opps, { cap = 6, actImpl = null } = {}) {
       for (const fn of listeners) fn(store.state);
     },
     getActiveWeeklyHours() {
-      let sum = 0;
-      for (const o of store.state.opportunities) {
-        if (o.status !== "active") continue;
-        const c = o.user?.custom_weekly_hours;
-        if (typeof c === "number" && Number.isFinite(c) && c >= 0) {
-          sum += c;
-        } else if (Array.isArray(o.weekly_hours)) {
-          const hi = typeof o.weekly_hours[1] === "number" ? o.weekly_hours[1] : o.weekly_hours[0];
-          if (typeof hi === "number" && Number.isFinite(hi) && hi >= 0) sum += hi;
-        } else if (typeof o.weekly_hours === "number" && Number.isFinite(o.weekly_hours) && o.weekly_hours >= 0) {
-          sum += o.weekly_hours;
-        }
-      }
-      return Math.round(sum * 10) / 10;
+      return computeActiveWeeklyHours(store.state.opportunities);
     },
     _notify(msg, timeout) {
       notices.push({ msg: String(msg), timeout });
