@@ -3,7 +3,7 @@
 
 import { Notice } from "obsidian";
 import { ICONS } from "../icons.js";
-import { el, escapeHtml, isNarrow, OPP_STATUS_TABS } from "./shared.js";
+import { el, on, setKey, escapeHtml, isNarrow, OPP_STATUS_TABS } from "./shared.js";
 
 const PREF_FILE_PATH = "日报/data/preferences.json";
 
@@ -46,7 +46,7 @@ export function renderProfileStudio(container, store, uiState) {
   const opps = state.opportunities || [];
   const mobile = isNarrow(uiState);
 
-  const root = el("div", "sh-view sh-profile");
+  const root = setKey(el("div", "sh-view sh-profile"), "view-profile");
 
   // 出版物双栏设置页：左 180px 锚点目录 + 右 680px 单列最佳表单宽
   const layout = el("div", "sh-profile-layout");
@@ -59,6 +59,7 @@ export function renderProfileStudio(container, store, uiState) {
   const sectionEls = [];
   const registerSection = (id, label, secEl) => {
     secEl.id = id;
+    setKey(secEl, id);
     sectionEls.push({ id, label, el: secEl });
     contentCol.appendChild(secEl);
   };
@@ -382,7 +383,7 @@ export function renderProfileStudio(container, store, uiState) {
   for (const s of sectionEls) {
     const navBtn = el("button", "sh-toc-item", escapeHtml(s.label));
     navBtn.type = "button";
-    navBtn.addEventListener("click", () => {
+    on(navBtn, "click", () => {
       if (typeof s.el.scrollIntoView === "function") {
         s.el.scrollIntoView({ behavior: "smooth", block: "start" });
       }

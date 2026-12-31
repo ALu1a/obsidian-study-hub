@@ -1,3 +1,8 @@
+import { on as _on, setKey as _setKey } from "../domPatch.js";
+
+export const on = _on;
+export const setKey = _setKey;
+
 export const OPP_STATUS_TABS = [
   ["inbox", "待分诊"],
   ["active", "进行中"],

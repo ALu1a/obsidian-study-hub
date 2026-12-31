@@ -393,6 +393,7 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
 }
 
 .sh-tabs {
+  position: relative;
   display: flex;
   align-items: stretch;
   gap: 2px;
@@ -400,6 +401,22 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
   min-width: 0;
   overflow-x: auto;
   padding: 0 2px;
+}
+
+.sh-tab-indicator {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 1px;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--sh-accent);
+  transform-origin: left center;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform var(--sh-dur-slow) var(--sh-ease-out),
+    opacity var(--sh-dur-fast) var(--sh-ease-out);
 }
 
 .sh-topbar-actions {
@@ -2063,13 +2080,86 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
   flex-shrink: 0;
 }
 
-.sh-checkbox {
-  margin-top: 3px;
+/* 跨桌面 Electron 与 iOS Safari 稳健的 CSS Grid 0fr -> 1fr 折叠展开过渡 */
+.sh-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--sh-dur-slow) var(--sh-ease-out),
+    opacity var(--sh-dur-base) var(--sh-ease-out);
+}
+
+.sh-collapse.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+@starting-style {
+  .sh-collapse.is-open {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+}
+
+.sh-collapse > .sh-collapse-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* 渐进式一级 Tab View Transition 150ms 极轻交叉淡变 */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 150ms;
+  animation-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+/* 定制原生复选框：平滑勾选确认微交互（160ms，完全保留键盘与无障碍语义） */
+.sh-root input[type="checkbox"].sh-checkbox {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  margin: 3px 0 0;
   width: 16px;
   height: 16px;
+  border-radius: 4px;
+  border: 1.5px solid var(--sh-border-subtle);
+  background-color: var(--sh-bg-surface);
   cursor: pointer;
   flex-shrink: 0;
-  accent-color: var(--sh-accent);
+  display: inline-grid;
+  place-content: center;
+  transition:
+    background-color var(--sh-dur-base) var(--sh-ease-out),
+    border-color var(--sh-dur-base) var(--sh-ease-out),
+    transform var(--sh-dur-fast) var(--sh-ease-out);
+}
+
+.sh-root input[type="checkbox"].sh-checkbox::after {
+  content: "";
+  width: 9px;
+  height: 5px;
+  border-left: 2px solid var(--sh-on-accent);
+  border-bottom: 2px solid var(--sh-on-accent);
+  transform: translateY(-1px) rotate(-45deg) scale(0.4);
+  opacity: 0;
+  transition:
+    transform var(--sh-dur-base) var(--sh-ease-out),
+    opacity var(--sh-dur-fast) var(--sh-ease-out);
+}
+
+.sh-root input[type="checkbox"].sh-checkbox:checked {
+  background-color: var(--sh-accent);
+  border-color: var(--sh-accent);
+}
+
+.sh-root input[type="checkbox"].sh-checkbox:checked::after {
+  transform: translateY(-1px) rotate(-45deg) scale(1);
+  opacity: 1;
+}
+
+.sh-root input[type="checkbox"].sh-checkbox:active:not(:disabled) {
+  transform: scale(0.92);
 }
 
 /* 作业行内日期芯片：静默视觉芯片 + 透明全覆原生 <input type="date"> */
@@ -3114,15 +3204,15 @@ body.is-mobile .sh-checkbox {
 
 /* 仅手机端（含横屏）避让底部导航栏与安全区 */
 body.is-phone .sh-leaf-wrap {
-  padding: 10px 12px calc(var(--navbar-height, 0px) + var(--navbar-bottom-offset, 0px) + 16px) !important;
+  padding: 10px 12px calc(var(--navbar-height, 0px) + var(--navbar-bottom-offset, 0px) + env(safe-area-inset-bottom, 0px) + 20px) !important;
 }
 
 body.is-phone .sh-root.sh-standalone {
-  padding-bottom: 0;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 body.is-phone .sh-root.sh-embedded {
-  padding-bottom: calc(var(--navbar-height, 0px) + var(--navbar-bottom-offset, 0px) + 8px);
+  padding-bottom: calc(var(--navbar-height, 0px) + var(--navbar-bottom-offset, 0px) + env(safe-area-inset-bottom, 0px) + 12px);
 }
 
 body.is-phone .sh-quiz-dock {
@@ -3148,12 +3238,21 @@ body.is-phone .sh-quiz-dock {
 
   .sh-root button:active,
   .sh-root a.sh-btn:active,
-  .sh-root button.sh-kpi:hover {
+  .sh-root button.sh-kpi:hover,
+  .sh-root input[type="checkbox"].sh-checkbox:active {
     transform: none !important;
   }
 
+  .sh-tab-indicator,
+  .sh-collapse,
   .sh-ky-ch-chevron,
-  .sh-bar-fill {
+  .sh-bar-fill,
+  .sh-root input[type="checkbox"].sh-checkbox::after {
     transition: none;
+  }
+
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation: none;
   }
 }

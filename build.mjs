@@ -11,6 +11,7 @@ const MODULE_ORDER = [
   "src/icons.js",
   "src/core.js",
   "src/store.js",
+  "src/domPatch.js",
   "src/views/shared.js",
   "src/views/CommandCenter.js",
   "src/views/KaoyanHub.js",

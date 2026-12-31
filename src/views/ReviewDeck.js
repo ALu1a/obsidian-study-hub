@@ -4,7 +4,7 @@
 import { Notice } from "obsidian";
 import { ICONS } from "../icons.js";
 import { diffDays, getMockElapsedSec } from "../core.js";
-import { el, escapeHtml, matchFilter, getCourseDeckCount } from "./shared.js";
+import { el, on, setKey, escapeHtml, matchFilter, getCourseDeckCount } from "./shared.js";
 
 function formatClock(totalSec) {
   const s = Math.max(0, Math.floor(totalSec));
@@ -63,7 +63,7 @@ export function renderReviewDeck(container, store, uiState, callbacks, obsidianA
   unloadQuizComponent(uiState);
   const { state } = store;
   const today = state.today;
-  const root = el("div", "sh-view sh-review");
+  const root = setKey(el("div", "sh-view sh-review"), "view-review");
 
   // 如果处于极速刷题模式，直接渲染专注刷题界面
   if (uiState.quiz && uiState.quiz.active) {
@@ -136,7 +136,7 @@ function renderCourseCard(c, today, store, uiState, callbacks) {
     statusPill = `<span class="sh-pill sh-pill-muted">考期待定</span>`;
   }
 
-  const card = el("article", `sh-card sh-course-card ${isExamPassed ? "is-passed" : ""}`);
+  const card = setKey(el("article", `sh-card sh-course-card ${isExamPassed ? "is-passed" : ""}`), `course-${c.course}`);
   card.innerHTML = `
     <div class="sh-card-head">
       <div class="sh-course-name">${escapeHtml(c.displayName || c.course)}</div>
@@ -168,7 +168,7 @@ function renderCourseCard(c, today, store, uiState, callbacks) {
     for (const [label, path] of docItems) {
       const mi = el("button", "sh-menu-item", escapeHtml(label));
       mi.type = "button";
-      mi.addEventListener("click", () => {
+      on(mi, "click", () => {
         docMenu.open = false;
         store.openFile(path);
       });
@@ -189,21 +189,21 @@ function renderCourseCard(c, today, store, uiState, callbacks) {
 
     const qBtn = el("button", "sh-btn sh-btn-primary sh-btn-sm", `${ICONS.play(13)}<span>${launchLabel}</span>`);
     qBtn.type = "button";
-    qBtn.addEventListener("click", () => callbacks.startQuiz(c.course, launchFilter));
+    on(qBtn, "click", () => callbacks.startQuiz(c.course, launchFilter));
     actRow.appendChild(qBtn);
 
     const wrongCount = getCourseDeckCount(store, c, "wrong");
     if (wrongCount > 0) {
       const wBtn = el("button", "sh-btn sh-btn-danger sh-btn-sm", `错题（${wrongCount}）`);
       wBtn.type = "button";
-      wBtn.addEventListener("click", () => callbacks.startQuiz(c.course, "wrong"));
+      on(wBtn, "click", () => callbacks.startQuiz(c.course, "wrong"));
       actRow.appendChild(wBtn);
     }
   }
   if (c.mockExamPath) {
     const mBtn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", `${ICONS.timer(13)}<span>模考</span>`);
     mBtn.type = "button";
-    mBtn.addEventListener("click", async () => {
+    on(mBtn, "click", async () => {
       const curMt = store.state.mockTimer;
       if (curMt && curMt.active) {
         uiState.mockOverwriteCourse = c.course;

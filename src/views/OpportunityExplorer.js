@@ -5,6 +5,8 @@ import { ICONS } from "../icons.js";
 import { DISMISS_REASONS, isSafeExternalUrl, isOppDeadlineExpired } from "../core.js";
 import {
   el,
+  on,
+  setKey,
   escapeHtml,
   alertSvg,
   round1,
@@ -62,7 +64,7 @@ export function renderOpportunityExplorer(container, store, uiState, callbacks) 
     if (counts[o.status] != null) counts[o.status]++;
   }
 
-  const root = el("div", "sh-view sh-exp");
+  const root = setKey(el("div", "sh-view sh-exp"), "view-exp");
 
   const overBudgetMsg = getBudgetWarningText({
     usedHours,
@@ -78,9 +80,9 @@ export function renderOpportunityExplorer(container, store, uiState, callbacks) 
   }
 
   // 6 态极简文本底线子 Tab（与顶栏拉开层级，消除三层厚工具条压迫）
-  const tabBar = el("div", "sh-subtabs sh-underline-tabs");
+  const tabBar = setKey(el("div", "sh-subtabs sh-underline-tabs"), "exp-subtabs");
   for (const [k, label] of OPP_STATUS_TABS) {
-    const b = el("button", `sh-subtab sh-underline-tab ${uiState.expStatus === k ? "is-active" : ""}`);
+    const b = setKey(el("button", `sh-subtab sh-underline-tab ${uiState.expStatus === k ? "is-active" : ""}`), `exp-tab-${k}`);
     b.type = "button";
     const lblSpan = document.createElement("span");
     lblSpan.textContent = `${label} `;
@@ -89,7 +91,7 @@ export function renderOpportunityExplorer(container, store, uiState, callbacks) 
     cntSpan.textContent = String(counts[k]);
     b.appendChild(lblSpan);
     b.appendChild(cntSpan);
-    b.addEventListener("click", () => {
+    on(b, "click", () => {
       uiState.expStatus = k;
       callbacks.rerender();
     });
@@ -98,7 +100,7 @@ export function renderOpportunityExplorer(container, store, uiState, callbacks) 
   root.appendChild(tabBar);
 
   // 独立列表宿主（输入搜索词时仅局部更新 listHost，绝不重建搜索框）
-  const listHost = el("div", "sh-exp-list-host");
+  const listHost = setKey(el("div", "sh-exp-list-host"), "exp-list-host");
 
   const renderListHost = () => {
     listHost.empty();
@@ -125,12 +127,12 @@ export function renderOpportunityExplorer(container, store, uiState, callbacks) 
   };
 
   // 单行紧致工具条：4 方向 L2 凹槽分段器 + 搜索框合二为一
-  const filterRow = el("div", "sh-filter-row sh-exp-toolbar");
+  const filterRow = setKey(el("div", "sh-filter-row sh-exp-toolbar"), "exp-toolbar");
   const dirSeg = el("div", "sh-seg");
   for (const d of DIRECTIONS) {
     const b = el("button", `sh-seg-btn ${uiState.expDir === d ? "is-active" : ""}`, d);
     b.type = "button";
-    b.addEventListener("click", () => {
+    on(b, "click", () => {
       uiState.expDir = d;
       callbacks.rerender();
     });
@@ -141,19 +143,20 @@ export function renderOpportunityExplorer(container, store, uiState, callbacks) 
   const search = document.createElement("input");
   search.type = "search";
   search.className = "sh-input sh-search";
+  setKey(search, "exp-search");
   search.placeholder = "搜索名称 / 主办方 / 价值…";
   search.value = uiState.expQuery;
 
   let isComposing = false;
-  search.addEventListener("compositionstart", () => {
+  on(search, "compositionstart", () => {
     isComposing = true;
   });
-  search.addEventListener("compositionend", () => {
+  on(search, "compositionend", () => {
     isComposing = false;
     uiState.expQuery = search.value;
     renderListHost();
   });
-  search.addEventListener("input", () => {
+  on(search, "input", () => {
     uiState.expQuery = search.value;
     if (!isComposing) {
       renderListHost();
@@ -224,7 +227,7 @@ function renderOppCard(opp, today, store, uiState, rerenderList, budgetCtx, call
     ? getBudgetWarningText({ usedHours, capHours, oppHours: oppWh, isAdopt: true })
     : null;
 
-  const card = el("article", "sh-card sh-opp-card");
+  const card = setKey(el("article", "sh-card sh-opp-card"), `opp-card-${opp.id}`);
   card.innerHTML = `
     <div class="sh-card-head">
       <div class="sh-opp-title">${escapeHtml(opp.name)}</div>
@@ -249,7 +252,7 @@ function renderOppCard(opp, today, store, uiState, rerenderList, budgetCtx, call
   const addBtn = (label, cls, fn) => {
     const b = el("button", `sh-btn ${cls} sh-btn-sm`, label);
     b.type = "button";
-    b.addEventListener("click", fn);
+    on(b, "click", fn);
     btns.appendChild(b);
   };
 

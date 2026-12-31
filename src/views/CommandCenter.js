@@ -15,6 +15,8 @@ import {
 } from "../core.js";
 import {
   el,
+  on,
+  setKey,
   escapeHtml,
   alertSvg,
   round1,
@@ -74,7 +76,7 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
   if (uiState.calLayout === "agenda") uiState.calLayout = "compact";
   if (uiState.calWeekOffset == null) uiState.calWeekOffset = 0;
 
-  const root = el("div", "sh-view sh-cc");
+  const root = setKey(el("div", "sh-view sh-cc"), "view-cc");
 
   const nextExam = state.courses.find(c => c.examDate && !c.examPassed) || null;
   const hasScheduledExam = state.courses.some(c => Boolean(c.examDate));
@@ -91,9 +93,9 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
   // ==========================================================================
   // 第 1 层（扫描层）：无框单行出版物指标带（4 等分，竖向发丝线分隔）
   // ==========================================================================
-  const metricStrip = el("section", "sh-metric-strip");
+  const metricStrip = setKey(el("section", "sh-metric-strip"), "cc-metrics");
   const addMetric = (label, value, sub, tone, onClick, { dot = false } = {}) => {
-    const item = el("button", `sh-metric sh-kpi sh-tone-${tone}`);
+    const item = setKey(el("button", `sh-metric sh-kpi sh-tone-${tone}`), `cc-m-${label}`);
     item.type = "button";
     const dotHtml = dot ? `<span class="sh-metric-dot sh-metric-dot-${tone}" aria-hidden="true"></span>` : "";
     item.innerHTML = `
@@ -101,7 +103,7 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
       <div class="sh-metric-val sh-kpi-val">${dotHtml}<span>${escapeHtml(value)}</span></div>
       <div class="sh-metric-sub">${escapeHtml(sub)}</div>
     `;
-    if (onClick) item.addEventListener("click", onClick);
+    if (onClick) on(item, "click", onClick);
     metricStrip.appendChild(item);
   };
 
@@ -208,15 +210,15 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
   // ==========================================================================
   // 第 2 层（主战场）：核心执行双栏（1.25fr : 1fr，容器 <880px 折单栏）
   // ==========================================================================
-  const split = el("div", "sh-cc-split");
-  const leftCol = el("div", "sh-col");
-  const rightCol = el("div", "sh-col");
+  const split = setKey(el("div", "sh-cc-split"), "cc-split");
+  const leftCol = setKey(el("div", "sh-col"), "cc-left");
+  const rightCol = setKey(el("div", "sh-col"), "cc-right");
 
   // --- 左栏上（唯一 L1 主焦卡）：28 考研 · 本周推进（整页唯一一处考研清单区） ---
   if (isKaoyanPrimary) {
     const cw = kaoyanSummary.currentWeek;
     const rq = kaoyanSummary.repairQueue;
-    const focusCard = el("section", "sh-card sh-cc-primary");
+    const focusCard = setKey(el("section", "sh-card sh-cc-primary"), "cc-ky-focus");
 
     const weekHeading = cw.label && cw.label !== cw.week_id ? `${cw.week_id} · ${cw.label}` : cw.week_id;
     const head = el("div", "sh-card-head");
@@ -226,10 +228,13 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
     `;
     focusCard.appendChild(head);
 
+    let progressFillEl = null;
     if (cw.checklistTotal > 0) {
-      focusCard.appendChild(
-        el("div", "sh-bar sh-bar-thin", `<div class="sh-bar-fill sh-bar-fill-kaoyan" style="width:${cw.checklistPct}%"></div>`)
-      );
+      const barWrap = el("div", "sh-bar sh-bar-thin");
+      progressFillEl = el("div", "sh-bar-fill sh-bar-fill-kaoyan");
+      progressFillEl.style.width = `${cw.checklistPct}%`;
+      barWrap.appendChild(progressFillEl);
+      focusCard.appendChild(barWrap);
     }
 
     for (const note of kaoyanSummary.upcomingNotes) {
@@ -244,16 +249,34 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
     }
 
     if (cw.checklistTotal > 0) {
-      const listEl = el("div", "sh-ky-checklist");
+      const listEl = setKey(el("div", "sh-ky-checklist"), "cc-ky-list");
       for (const item of cw.checklist) {
-        const row = el("label", `sh-hw-row sh-ky-check-row ${item.done ? "is-done" : ""}`);
+        const row = setKey(el("label", `sh-hw-row sh-ky-check-row ${item.done ? "is-done" : ""}`), `ky-item-${item.id}`);
         const cb = document.createElement("input");
         cb.type = "checkbox";
         cb.className = "sh-checkbox";
         cb.checked = Boolean(item.done);
-        cb.addEventListener("change", async () => {
-          const ok = await store.toggleKaoyanChecklistItem(item.id, cb.checked);
-          if (!ok) cb.checked = Boolean(item.done);
+        // 0ms 乐观更新 + 失败自动回滚
+        on(cb, "change", async () => {
+          const nextDone = Boolean(cb.checked);
+          const prevPct = cw.checklistPct;
+          row.classList?.toggle("is-done", nextDone);
+          if (progressFillEl && cw.checklistTotal > 0) {
+            const delta = nextDone === Boolean(item.done) ? 0 : (nextDone ? 1 : -1);
+            const optPct = Math.round(((cw.checklistDone + delta) / cw.checklistTotal) * 100);
+            progressFillEl.style.width = `${optPct}%`;
+          }
+          let ok = false;
+          try {
+            ok = await store.toggleKaoyanChecklistItem(item.id, nextDone);
+          } catch (_) {
+            ok = false;
+          }
+          if (!ok) {
+            cb.checked = Boolean(item.done);
+            row.classList?.toggle("is-done", Boolean(item.done));
+            if (progressFillEl) progressFillEl.style.width = `${prevPct}%`;
+          }
         });
         row.appendChild(cb);
 
@@ -281,7 +304,7 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
           `<span class="sh-ky-lamp sh-ky-lamp-${pt.statusMeta.tone}" aria-hidden="true"></span><span>${escapeHtml(pt.name)}</span>${pt.paper_ref ? ` <span class="sh-muted-tag">${escapeHtml(pt.paper_ref)}</span>` : ""}`
         );
         tag.type = "button";
-        tag.addEventListener("click", () => callbacks.switchTab("kaoyan"));
+        on(tag, "click", () => callbacks.switchTab("kaoyan"));
         wipLine.appendChild(tag);
       }
       focusCard.appendChild(wipLine);
@@ -291,7 +314,7 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
     const addQuiet = (label, fn) => {
       const b = el("button", "sh-link-btn is-muted", escapeHtml(label));
       b.type = "button";
-      b.addEventListener("click", fn);
+      on(b, "click", fn);
       quickNav.appendChild(b);
     };
     addQuiet("进入 28 考研看板", () => callbacks.switchTab("kaoyan"));
@@ -307,7 +330,7 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
   // --- 左栏下：近期作业与临考冲刺（合并为单一紧迫执行列表） ---
   const showSprint = Boolean(nextExam && (!isKaoyanPrimary || examLeft <= 7));
   if (isKaoyanPrimary && !todoHws.length && !showSprint) {
-    const hwCompact = el("section", "sh-card sh-ky-compact-guard");
+    const hwCompact = setKey(el("section", "sh-card sh-ky-compact-guard"), "cc-acad");
     hwCompact.innerHTML = `
       <div class="sh-card-head">
         <div class="sh-card-title">近期作业与临考</div>
@@ -316,14 +339,14 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
     `;
     leftCol.appendChild(hwCompact);
   } else {
-    const acadCard = el("section", "sh-card");
+    const acadCard = setKey(el("section", "sh-card"), "cc-acad");
     const acadHead = el("div", "sh-card-head");
     acadHead.appendChild(
       el("div", "sh-card-title", showSprint ? "近期作业与临考冲刺" : `近期作业与实验（${todoHws.length}）`)
     );
     const hwMore = el("button", "sh-link-btn is-muted", "全部作业 →");
     hwMore.type = "button";
-    hwMore.addEventListener("click", () => callbacks.switchTab("homework"));
+    on(hwMore, "click", () => callbacks.switchTab("homework"));
     acadHead.appendChild(hwMore);
     acadCard.appendChild(acadHead);
 
@@ -334,7 +357,7 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
       const sprintFilter = mwCount > 0 ? "must-or-wrong" : "all";
       const sprintCount = mwCount > 0 ? mwCount : qs.total;
 
-      const sprintRow = el("div", "sh-sprint-inline");
+      const sprintRow = setKey(el("div", "sh-sprint-inline"), `sprint-${nextExam.course}`);
       const sInfo = el("div", "sh-item-main");
       sInfo.innerHTML = `
         <div class="sh-item-title">
@@ -353,13 +376,13 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
           `${ICONS.play(12)}<span>${sprintFilter === "must-or-wrong" ? `刷必考/错题 (${sprintCount})` : `刷题 (${sprintCount})`}</span>`
         );
         qBtn.type = "button";
-        qBtn.addEventListener("click", () => callbacks.startQuiz(nextExam.course, sprintFilter));
+        on(qBtn, "click", () => callbacks.startQuiz(nextExam.course, sprintFilter));
         sActs.appendChild(qBtn);
       }
       if (nextExam.summaryPath) {
         const sumBtn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", "总整理");
         sumBtn.type = "button";
-        sumBtn.addEventListener("click", () => store.openFile(nextExam.summaryPath));
+        on(sumBtn, "click", () => store.openFile(nextExam.summaryPath));
         sActs.appendChild(sumBtn);
       }
       sprintRow.appendChild(sActs);
@@ -377,15 +400,25 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
         const isOverdue = left !== null && left < 0;
         const isUrgent = left !== null && left <= 2;
 
-        const row = el("div", "sh-hw-row sh-cc-hw-row");
+        const row = setKey(el("div", "sh-hw-row sh-cc-hw-row"), `cc-hw-${hw.lineIndex}-${hw.title}`);
         const cb = document.createElement("input");
         cb.type = "checkbox";
         cb.className = "sh-checkbox";
         cb.checked = false;
         cb.title = "勾选后自动附完成日期并归档至 ## 已完成";
-        cb.addEventListener("change", async () => {
-          const ok = await store.toggleHomework(hw, true);
-          if (!ok) cb.checked = !!hw.completed;
+        // 0ms 乐观勾选 + 失败自动回滚
+        on(cb, "change", async () => {
+          row.classList?.add("is-done");
+          let ok = false;
+          try {
+            ok = await store.toggleHomework(hw, true);
+          } catch (_) {
+            ok = false;
+          }
+          if (!ok) {
+            cb.checked = !!hw.completed;
+            row.classList?.remove("is-done");
+          }
         });
         row.appendChild(cb);
 
@@ -393,7 +426,7 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
         const titleBtn = el("button", "sh-link-btn sh-truncate", escapeHtml(hw.title));
         titleBtn.type = "button";
         titleBtn.title = `${hw.course}｜${hw.title}`;
-        titleBtn.addEventListener("click", () => store.openFile(hw.linkPath || "作业/00-作业索引.md"));
+        on(titleBtn, "click", () => store.openFile(hw.linkPath || "作业/00-作业索引.md"));
         info.appendChild(titleBtn);
 
         const metaParts = [escapeHtml(hw.course)];
@@ -414,7 +447,7 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
   }
 
   // --- 右栏上（L3 聚焦微影卡）：15 秒机会分诊单条聚焦流 ---
-  const triageCard = el("section", `sh-card sh-triage-card ${inboxOpps.length ? "sh-triage-focus" : ""}`);
+  const triageCard = setKey(el("section", `sh-card sh-triage-card ${inboxOpps.length ? "sh-triage-focus" : ""}`), "cc-triage");
   const tHead = el("div", "sh-card-head");
   tHead.appendChild(el("div", "sh-card-title", "15 秒机会分诊"));
 
@@ -430,7 +463,7 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
       prevBtn.title = "上一条";
       prevBtn.setAttribute("aria-label", "上一条机会");
       prevBtn.disabled = curIdx === 0;
-      prevBtn.addEventListener("click", () => {
+      on(prevBtn, "click", () => {
         uiState.triageIdx = Math.max(0, curIdx - 1);
         uiState.dismissingId = null;
         uiState.confirmAdoptId = null;
@@ -445,7 +478,7 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
       nextBtn.title = "下一条";
       nextBtn.setAttribute("aria-label", "下一条机会");
       nextBtn.disabled = curIdx >= inboxOpps.length - 1;
-      nextBtn.addEventListener("click", () => {
+      on(nextBtn, "click", () => {
         uiState.triageIdx = Math.min(inboxOpps.length - 1, curIdx + 1);
         uiState.dismissingId = null;
         uiState.confirmAdoptId = null;
@@ -458,7 +491,7 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
   }
   const expLink = el("button", "sh-link-btn is-muted", "全部 →");
   expLink.type = "button";
-  expLink.addEventListener("click", () => switchToExplorer(callbacks, "inbox", null));
+  on(expLink, "click", () => switchToExplorer(callbacks, "inbox", null));
   tHeadRight.appendChild(expLink);
   tHead.appendChild(tHeadRight);
   triageCard.appendChild(tHead);
@@ -472,19 +505,22 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
 
     // 底部极简单行队列预览（最多显示后续 2 条）
     if (inboxOpps.length > 1) {
-      const queuePreview = el("div", "sh-triage-preview");
+      const queuePreview = setKey(el("div", "sh-triage-preview"), "cc-triage-preview");
       const others = inboxOpps
         .map((o, i) => ({ opp: o, idx: i }))
         .filter(x => x.idx !== curIdx)
         .slice(0, 2);
       for (const { opp, idx } of others) {
-        const previewBtn = el(
-          "button",
-          "sh-triage-preview-row",
-          `<span class="sh-muted-tag">${idx + 1}.</span><span class="sh-truncate">${escapeHtml(opp.name)}</span><span class="sh-muted-tag">${escapeHtml(opp.direction)}</span>`
+        const previewBtn = setKey(
+          el(
+            "button",
+            "sh-triage-preview-row",
+            `<span class="sh-muted-tag">${idx + 1}.</span><span class="sh-truncate">${escapeHtml(opp.name)}</span><span class="sh-muted-tag">${escapeHtml(opp.direction)}</span>`
+          ),
+          `triage-prev-${opp.id}`
         );
         previewBtn.type = "button";
-        previewBtn.addEventListener("click", () => {
+        on(previewBtn, "click", () => {
           uiState.triageIdx = idx;
           uiState.dismissingId = null;
           uiState.confirmAdoptId = null;
@@ -498,7 +534,7 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
   rightCol.appendChild(triageCard);
 
   // --- 右栏下（L1 普通卡）：进行中机会（默认纯阅读静默行，点击「调工时」原地展开） ---
-  const activeCard = el("section", "sh-card");
+  const activeCard = setKey(el("section", "sh-card"), "cc-active-opps");
   const activeBudgetTag = usedHours > capHours
     ? `<span class="sh-pill sh-pill-cinnabar">${usedHours}/${capHours}h（超 ${overHours}h）</span>`
     : `<span class="sh-muted-tag">${usedHours}/${capHours}h/周</span>`;
@@ -541,7 +577,7 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
     kaoyanEvents: isKaoyanPrimary ? kaoyanSummary.calendarEvents : [],
   });
 
-  const calCard = el("section", "sh-card sh-cal-card");
+  const calCard = setKey(el("section", "sh-card sh-cal-card"), "cc-calendar");
   const calHead = el("div", "sh-card-head");
   calHead.appendChild(
     el("div", "sh-card-title", "统一 DDL 日程")
@@ -564,7 +600,7 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
   for (const [mKey, mLabel] of modeOptions) {
     const b = el("button", `sh-seg-btn ${uiState.calMode === mKey ? "is-active" : ""}`, mLabel);
     b.type = "button";
-    b.addEventListener("click", () => {
+    on(b, "click", () => {
       uiState.calMode = mKey;
       callbacks.rerender();
     });
@@ -577,7 +613,7 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
     for (const [vKey, vLabel] of [["compact", "紧凑"], ["grid", "全月"]]) {
       const vb = el("button", `sh-seg-btn ${uiState.calLayout === vKey ? "is-active" : ""}`, vLabel);
       vb.type = "button";
-      vb.addEventListener("click", () => {
+      on(vb, "click", () => {
         uiState.calLayout = vKey;
         callbacks.rerender();
       });
@@ -600,7 +636,7 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
 }
 
 function renderActiveOppRow(opp, store, uiState, callbacks) {
-  const row = el("div", "sh-item-row sh-active-opp-row");
+  const row = setKey(el("div", "sh-item-row sh-active-opp-row"), `active-opp-${opp.id}`);
   const hasCustom = opp.user
     && typeof opp.user.custom_weekly_hours === "number"
     && Number.isFinite(opp.user.custom_weekly_hours)
@@ -632,7 +668,7 @@ function renderActiveOppRow(opp, store, uiState, callbacks) {
   const act = el("div", "sh-item-actions sh-hover-reveal-actions");
   const editHoursBtn = el("button", `sh-btn sh-btn-ghost sh-btn-sm ${isEditing ? "is-active" : ""}`, isEditing ? "收起" : "调工时");
   editHoursBtn.type = "button";
-  editHoursBtn.addEventListener("click", () => {
+  on(editHoursBtn, "click", () => {
     uiState.editingHoursOppId = isEditing ? null : opp.id;
     callbacks.rerender();
   });
@@ -640,7 +676,7 @@ function renderActiveOppRow(opp, store, uiState, callbacks) {
 
   const doneBtn = el("button", "sh-btn sh-btn-pine sh-btn-sm", `${ICONS.check(12)}<span>完成</span>`);
   doneBtn.type = "button";
-  doneBtn.addEventListener("click", async () => {
+  on(doneBtn, "click", async () => {
     await runOpportunityAction(store, opp.id, "complete", {}, {
       onSuccess: () => {
         if (uiState.editingHoursOppId === opp.id) uiState.editingHoursOppId = null;
@@ -661,9 +697,10 @@ function renderActiveOppRow(opp, store, uiState, callbacks) {
   topLine.appendChild(act);
   mainEl.appendChild(topLine);
 
-  // 点击「调工时」才原地展开编辑抽屉（默认态 0 常驻 <input>）
+  // 点击「调工时」才原地展开编辑抽屉（CSS Grid 0fr -> 1fr 平滑进场，默认态 0 常驻 <input>）
   if (isEditing) {
-    const drawer = el("div", "sh-inline-drawer");
+    const collapse = setKey(el("div", "sh-collapse is-open"), `hours-drawer-${opp.id}`);
+    const drawer = el("div", "sh-collapse-inner sh-inline-drawer");
     const hoursRow = el("div", "sh-inline-hours");
     const hoursLabel = el("label", "sh-inline-hours-label");
     hoursLabel.appendChild(el("span", "sh-muted-tag", "周工时 (h)"));
@@ -722,7 +759,7 @@ function renderActiveOppRow(opp, store, uiState, callbacks) {
       });
     };
 
-    whIn.addEventListener("keydown", (e) => {
+    on(whIn, "keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
         saveHours();
@@ -731,13 +768,13 @@ function renderActiveOppRow(opp, store, uiState, callbacks) {
 
     const saveWhBtn = el("button", "sh-btn sh-btn-primary sh-btn-sm", "保存工时");
     saveWhBtn.type = "button";
-    saveWhBtn.addEventListener("click", saveHours);
+    on(saveWhBtn, "click", saveHours);
     hoursRow.appendChild(saveWhBtn);
 
     if (hasCustom) {
       const resetWhBtn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", "恢复默认");
       resetWhBtn.type = "button";
-      resetWhBtn.addEventListener("click", async () => {
+      on(resetWhBtn, "click", async () => {
         await runOpportunityAction(store, opp.id, "update-meta", { custom_weekly_hours: null }, {
           onSuccess: () => {
             errEl.style.display = "none";
@@ -754,7 +791,8 @@ function renderActiveOppRow(opp, store, uiState, callbacks) {
 
     drawer.appendChild(hoursRow);
     drawer.appendChild(errEl);
-    mainEl.appendChild(drawer);
+    collapse.appendChild(drawer);
+    mainEl.appendChild(collapse);
   }
 
   row.appendChild(mainEl);
@@ -762,7 +800,7 @@ function renderActiveOppRow(opp, store, uiState, callbacks) {
 }
 
 function renderFocusedTriageItem(opp, today, store, uiState, callbacks, budgetCtx = {}) {
-  const box = el("article", "sh-triage-item sh-triage-single");
+  const box = setKey(el("article", "sh-triage-item sh-triage-single"), `triage-item-${opp.id}`);
   const wh = formatOppWeeklyHours(opp, { fallback: "工时待核" });
   const cost = typeof opp.max_cny === "number" ? `≤${opp.max_cny}元` : "费用待核";
   const fitLabel = opp.fit_level === "direct" ? "直接推进" : "附条件";
@@ -792,7 +830,7 @@ function renderFocusedTriageItem(opp, today, store, uiState, callbacks, budgetCt
     `${ICONS.check(13)}<span>${budgetWarn ? "采纳（超预算）" : "收下"}</span>`
   );
   adoptBtn.type = "button";
-  adoptBtn.addEventListener("click", async () => {
+  on(adoptBtn, "click", async () => {
     if (budgetWarn) {
       uiState.confirmAdoptId = uiState.confirmAdoptId === opp.id ? null : opp.id;
       callbacks.rerender();
@@ -810,7 +848,7 @@ function renderFocusedTriageItem(opp, today, store, uiState, callbacks, budgetCt
 
   const saveBtn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", `${ICONS.bookmark(13)}<span>稍后</span>`);
   saveBtn.type = "button";
-  saveBtn.addEventListener("click", async () => {
+  on(saveBtn, "click", async () => {
     await runOpportunityAction(store, opp.id, "save", {}, {
       onSuccess: () => {
         if (uiState.confirmAdoptId === opp.id) {
@@ -825,7 +863,7 @@ function renderFocusedTriageItem(opp, today, store, uiState, callbacks, budgetCt
   const dismissOpen = uiState.dismissingId === opp.id;
   const disBtn = el("button", `sh-btn sh-btn-ghost sh-btn-sm ${dismissOpen ? "is-active" : ""}`, `<span>忽略 ▾</span>`);
   disBtn.type = "button";
-  disBtn.addEventListener("click", () => {
+  on(disBtn, "click", () => {
     uiState.dismissingId = dismissOpen ? null : opp.id;
     callbacks.rerender();
   });
@@ -848,7 +886,7 @@ function renderFocusedTriageItem(opp, today, store, uiState, callbacks, budgetCt
     const cBtns = el("div", "sh-btn-row");
     const yesBtn = el("button", "sh-btn sh-btn-ochre sh-btn-sm", "仍要采纳");
     yesBtn.type = "button";
-    yesBtn.addEventListener("click", async () => {
+    on(yesBtn, "click", async () => {
       await runOpportunityAction(store, opp.id, "adopt", {}, {
         onSuccess: () => {
           const hadConfirm = uiState.confirmAdoptId != null;
@@ -859,7 +897,7 @@ function renderFocusedTriageItem(opp, today, store, uiState, callbacks, budgetCt
     });
     const noBtn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", "取消");
     noBtn.type = "button";
-    noBtn.addEventListener("click", () => {
+    on(noBtn, "click", () => {
       uiState.confirmAdoptId = null;
       callbacks.rerender();
     });
@@ -870,12 +908,13 @@ function renderFocusedTriageItem(opp, today, store, uiState, callbacks, budgetCt
   }
 
   if (dismissOpen) {
-    const reasonWrap = el("div", "sh-reason-chips");
+    const collapse = setKey(el("div", "sh-collapse is-open"), `triage-reasons-${opp.id}`);
+    const reasonWrap = el("div", "sh-collapse-inner sh-reason-chips");
     reasonWrap.appendChild(el("div", "sh-reason-hint", "点选原因（计入下次日报洞察）："));
     for (const r of DISMISS_REASONS) {
       const chip = el("button", "sh-chip-btn", escapeHtml(r));
       chip.type = "button";
-      chip.addEventListener("click", async () => {
+      on(chip, "click", async () => {
         await runOpportunityAction(store, opp.id, "dismiss", { reason: r }, {
           onSuccess: () => {
             const hadDismiss = uiState.dismissingId != null;
@@ -886,7 +925,8 @@ function renderFocusedTriageItem(opp, today, store, uiState, callbacks, budgetCt
       });
       reasonWrap.appendChild(chip);
     }
-    box.appendChild(reasonWrap);
+    collapse.appendChild(reasonWrap);
+    box.appendChild(collapse);
   }
 
   return box;
@@ -910,7 +950,7 @@ function renderRadarAgendaSplit(events, today, store, uiState, callbacks, isKaoy
   prevBtn.type = "button";
   prevBtn.title = "上 4 周";
   prevBtn.setAttribute("aria-label", "上 4 周");
-  prevBtn.addEventListener("click", () => {
+  on(prevBtn, "click", () => {
     uiState.calWeekOffset = offsetWeeks - 1;
     uiState.selectedCalDay = null;
     callbacks.rerender();
@@ -919,7 +959,7 @@ function renderRadarAgendaSplit(events, today, store, uiState, callbacks, isKaoy
   const rangeBtn = el("button", "sh-link-btn is-muted", `${startYmd.slice(5)} – ${endYmd.slice(5)}`);
   rangeBtn.type = "button";
   rangeBtn.title = "回到当前 4 周";
-  rangeBtn.addEventListener("click", () => {
+  on(rangeBtn, "click", () => {
     uiState.calWeekOffset = 0;
     uiState.selectedCalDay = null;
     callbacks.rerender();
@@ -929,7 +969,7 @@ function renderRadarAgendaSplit(events, today, store, uiState, callbacks, isKaoy
   nextBtn.type = "button";
   nextBtn.title = "下 4 周";
   nextBtn.setAttribute("aria-label", "下 4 周");
-  nextBtn.addEventListener("click", () => {
+  on(nextBtn, "click", () => {
     uiState.calWeekOffset = offsetWeeks + 1;
     uiState.selectedCalDay = null;
     callbacks.rerender();
@@ -971,7 +1011,7 @@ function renderRadarAgendaSplit(events, today, store, uiState, callbacks, isKaoy
       .map(ev => `<span class="sh-mini-dot sh-mini-dot-${mapEventDotTone(ev.kind)}" aria-hidden="true"></span>`)
       .join("");
     cell.innerHTML = `<span class="sh-mini-num">${cur.getDate()}</span><span class="sh-mini-dots">${dotsHtml}</span>`;
-    cell.addEventListener("click", () => {
+    on(cell, "click", () => {
       uiState.selectedCalDay = isSel ? null : ymd;
       callbacks.rerender();
     });
@@ -998,7 +1038,7 @@ function renderRadarAgendaSplit(events, today, store, uiState, callbacks, isKaoy
     selBar.appendChild(el("span", "sh-muted-tag", `已定位：${escapeHtml(uiState.selectedCalDay)}`));
     const clearSel = el("button", "sh-link-btn is-muted", "查看近 14 天全部");
     clearSel.type = "button";
-    clearSel.addEventListener("click", () => {
+    on(clearSel, "click", () => {
       uiState.selectedCalDay = null;
       callbacks.rerender();
     });
@@ -1061,7 +1101,7 @@ function renderAgendaTimeline(events, today, store, uiState, callbacks) {
             : `逾期${-left}天`;
     const mdHtml = dt ? escapeHtml(safeStr.slice(5)) : escapeHtml(safeStr || "待核");
     const wkHtml = dt ? `周${weekNames[dt.getDay()]} · ${leftTxt}` : leftTxt;
-    const row = el("div", `sh-agenda-day ${left === 0 ? "is-today" : ""} ${isOverdue ? "is-overdue" : ""}`);
+    const row = setKey(el("div", `sh-agenda-day ${left === 0 ? "is-today" : ""} ${isOverdue ? "is-overdue" : ""}`), `ag-${safeStr}`);
     row.appendChild(
       el(
         "div",
@@ -1074,7 +1114,7 @@ function renderAgendaTimeline(events, today, store, uiState, callbacks) {
       const btn = el("button", `sh-ev-pill sh-ev-${ev.kind}`);
       btn.type = "button";
       btn.innerHTML = `<span class="sh-ev-badge">${escapeHtml(ev.badge)}</span><span class="sh-ev-title">${escapeHtml(ev.title)}</span>`;
-      btn.addEventListener("click", () => openCalendarEvent(ev, store, callbacks));
+      on(btn, "click", () => openCalendarEvent(ev, store, callbacks));
       items.appendChild(btn);
     }
     row.appendChild(items);
@@ -1089,7 +1129,7 @@ function renderAgendaTimeline(events, today, store, uiState, callbacks) {
       showAll ? "收起部分未来 DDL" : `展开全部未来 DDL（共 ${upcoming.length} 项）`
     );
     toggleBtn.type = "button";
-    toggleBtn.addEventListener("click", () => {
+    on(toggleBtn, "click", () => {
       uiState.agendaShowAll = !showAll;
       callbacks.rerender();
     });
@@ -1117,7 +1157,7 @@ function renderCalendarGrid(events, today, store, uiState, callbacks) {
 
   const prevBtn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", "← 上 4 周");
   prevBtn.type = "button";
-  prevBtn.addEventListener("click", () => {
+  on(prevBtn, "click", () => {
     uiState.calWeekOffset = offsetWeeks - 1;
     uiState.expandedCalDay = null;
     callbacks.rerender();
@@ -1126,7 +1166,7 @@ function renderCalendarGrid(events, today, store, uiState, callbacks) {
   const todayBtn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", "回今天");
   todayBtn.type = "button";
   todayBtn.disabled = offsetWeeks === 0;
-  todayBtn.addEventListener("click", () => {
+  on(todayBtn, "click", () => {
     uiState.calWeekOffset = 0;
     uiState.expandedCalDay = null;
     callbacks.rerender();
@@ -1134,7 +1174,7 @@ function renderCalendarGrid(events, today, store, uiState, callbacks) {
 
   const nextBtn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", "下 4 周 →");
   nextBtn.type = "button";
-  nextBtn.addEventListener("click", () => {
+  on(nextBtn, "click", () => {
     uiState.calWeekOffset = offsetWeeks + 1;
     uiState.expandedCalDay = null;
     callbacks.rerender();
@@ -1178,13 +1218,13 @@ function renderCalendarGrid(events, today, store, uiState, callbacks) {
       const chip = el("button", `sh-cal-chip sh-ev-${ev.kind}`, escapeHtml(ev.title));
       chip.type = "button";
       chip.title = `[${ev.badge}] ${ev.title} ${ev.meta ? "— " + ev.meta : ""}`;
-      chip.addEventListener("click", () => openCalendarEvent(ev, store, callbacks));
+      on(chip, "click", () => openCalendarEvent(ev, store, callbacks));
       cell.appendChild(chip);
     }
     if (dayEvs.length > 3) {
       const moreBtn = el("button", "sh-cal-more", `+${dayEvs.length - 3} 项`);
       moreBtn.type = "button";
-      moreBtn.addEventListener("click", () => {
+      on(moreBtn, "click", () => {
         uiState.expandedCalDay = uiState.expandedCalDay === ymd ? null : ymd;
         callbacks.rerender();
       });
@@ -1202,7 +1242,7 @@ function renderCalendarGrid(events, today, store, uiState, callbacks) {
       dHead.appendChild(el("strong", "", `${uiState.expandedCalDay} 全部事件（${dayList.length} 项）`));
       const closeBtn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", "收起");
       closeBtn.type = "button";
-      closeBtn.addEventListener("click", () => {
+      on(closeBtn, "click", () => {
         uiState.expandedCalDay = null;
         callbacks.rerender();
       });
@@ -1214,7 +1254,7 @@ function renderCalendarGrid(events, today, store, uiState, callbacks) {
         const pill = el("button", `sh-ev-pill sh-ev-${ev.kind}`);
         pill.type = "button";
         pill.innerHTML = `<span class="sh-ev-badge">${escapeHtml(ev.badge)}</span><span class="sh-ev-title">${escapeHtml(ev.title)}${ev.meta ? ` · ${escapeHtml(ev.meta)}` : ""}</span>`;
-        pill.addEventListener("click", () => openCalendarEvent(ev, store, callbacks));
+        on(pill, "click", () => openCalendarEvent(ev, store, callbacks));
         evWrap.appendChild(pill);
       }
       drawer.appendChild(evWrap);

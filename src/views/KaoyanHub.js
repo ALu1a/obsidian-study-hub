@@ -9,7 +9,7 @@ import {
   KAOYAN_WEEK_MODES,
   KAOYAN_POINT_STATUSES,
 } from "../core.js";
-import { el, escapeHtml, alertSvg } from "./shared.js";
+import { el, on, setKey, escapeHtml, alertSvg } from "./shared.js";
 
 function formatDueWeek(weekNum) {
   if (weekNum === null || weekNum === undefined) return "";
@@ -77,7 +77,7 @@ function openWeeklyDoc(store, path, label) {
 export function renderKaoyanHub(container, store, uiState, callbacks) {
   const { state } = store;
   const today = state.today;
-  const root = el("div", "sh-view sh-ky");
+  const root = setKey(el("div", "sh-view sh-ky"), "view-ky");
 
   const summary = computeKaoyanSummary(state.kaoyanState, today);
   const readError = state.readFailedPaths?.["考研/data/kaoyan-state.json"] || "";
@@ -183,7 +183,7 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
   // ==========================================================================
   // 顶区（执行台）：本周推进主卡（单行融合头 + 3px 进度条 + 3–5 条清单 + 静默三符备注）
   // ==========================================================================
-  const weekCard = el("section", "sh-card sh-ky-hero");
+  const weekCard = setKey(el("section", "sh-card sh-ky-hero"), "ky-week-card");
   const dateRange = formatWeekDateRange(cw);
   const weekTitle = cw.label && cw.label !== cw.week_id ? `${cw.week_id} · ${cw.label}` : cw.week_id;
 
@@ -204,7 +204,7 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
     const btn = el("button", `sh-seg-btn ${cw.mode === m.key ? "is-active" : ""}`, m.label);
     btn.type = "button";
     btn.title = m.desc;
-    btn.addEventListener("click", () => {
+    on(btn, "click", () => {
       if (cw.mode === m.key) return;
       store.setKaoyanWeekMode(m.key);
     });
@@ -214,7 +214,7 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
 
   const examBtn = el("button", "sh-btn sh-btn-primary sh-btn-sm", `${ICONS.fileText(13)}<span>${escapeHtml(cw.week_id)} 周测卷</span>`);
   examBtn.type = "button";
-  examBtn.addEventListener("click", () => openWeeklyDoc(store, cw.exam_path, `${cw.week_id} 周测卷`));
+  on(examBtn, "click", () => openWeeklyDoc(store, cw.exam_path, `${cw.week_id} 周测卷`));
   ctrlSide.appendChild(examBtn);
 
   // 低频操作收进「周度文档 ▾」轻菜单
@@ -224,7 +224,7 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
   const addMenuItem = (label, fn) => {
     const mi = el("button", "sh-menu-item", escapeHtml(label));
     mi.type = "button";
-    mi.addEventListener("click", () => {
+    on(mi, "click", () => {
       docMenu.open = false;
       fn();
     });
@@ -241,6 +241,7 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
   weekCard.appendChild(weekHead);
 
   // 极细 3px 进度条 + 非默认档位/临近节点轻提示
+  let kyProgressFillEl = null;
   if (cw.checklistTotal > 0) {
     weekCard.appendChild(
       el(
@@ -249,9 +250,11 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
         `<span>本周章节推进</span><span>${cw.checklistDone} / ${cw.checklistTotal}（${cw.checklistPct}%）</span>`
       )
     );
-    weekCard.appendChild(
-      el("div", "sh-bar sh-bar-thin", `<div class="sh-bar-fill sh-bar-fill-kaoyan" style="width:${cw.checklistPct}%"></div>`)
-    );
+    const barWrap = el("div", "sh-bar sh-bar-thin");
+    kyProgressFillEl = el("div", "sh-bar-fill sh-bar-fill-kaoyan");
+    kyProgressFillEl.style.width = `${cw.checklistPct}%`;
+    barWrap.appendChild(kyProgressFillEl);
+    weekCard.appendChild(barWrap);
   }
 
   if (cw.mode !== "full") {
@@ -271,16 +274,33 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
   }
 
   if (cw.checklistTotal > 0) {
-    const listEl = el("div", "sh-ky-checklist");
+    const listEl = setKey(el("div", "sh-ky-checklist"), "ky-checklist");
     for (const item of cw.checklist) {
-      const row = el("label", `sh-hw-row sh-ky-check-row ${item.done ? "is-done" : ""}`);
+      const row = setKey(el("label", `sh-hw-row sh-ky-check-row ${item.done ? "is-done" : ""}`), `ky-item-${item.id}`);
       const cb = document.createElement("input");
       cb.type = "checkbox";
       cb.className = "sh-checkbox";
       cb.checked = Boolean(item.done);
-      cb.addEventListener("change", async () => {
-        const ok = await store.toggleKaoyanChecklistItem(item.id, cb.checked);
-        if (!ok) cb.checked = Boolean(item.done);
+      // 0ms 乐观更新 + 失败回滚
+      on(cb, "change", async () => {
+        const nextDone = Boolean(cb.checked);
+        const prevPct = cw.checklistPct;
+        row.classList?.toggle("is-done", nextDone);
+        if (kyProgressFillEl && cw.checklistTotal > 0) {
+          const delta = nextDone === Boolean(item.done) ? 0 : (nextDone ? 1 : -1);
+          kyProgressFillEl.style.width = `${Math.round(((cw.checklistDone + delta) / cw.checklistTotal) * 100)}%`;
+        }
+        let ok = false;
+        try {
+          ok = await store.toggleKaoyanChecklistItem(item.id, nextDone);
+        } catch (_) {
+          ok = false;
+        }
+        if (!ok) {
+          cb.checked = Boolean(item.done);
+          row.classList?.toggle("is-done", Boolean(item.done));
+          if (kyProgressFillEl) kyProgressFillEl.style.width = `${prevPct}%`;
+        }
       });
       row.appendChild(cb);
 
@@ -297,7 +317,7 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
   }
 
   // 纸面三符备注：默认静默只读行，点击才原地展开编辑框与保存按钮
-  const marksWrap = el("div", "sh-ky-marks-row");
+  const marksWrap = setKey(el("div", "sh-ky-marks-row"), "ky-marks-row");
   if (!isEditingMarks) {
     const readBtn = el(
       "button",
@@ -307,7 +327,7 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
         : `${ICONS.pen(12)}<span>+ 添加纸面三符备注（×/△/☆ 反哺周六出卷）</span>`
     );
     readBtn.type = "button";
-    readBtn.addEventListener("click", () => {
+    on(readBtn, "click", () => {
       uiState.kyMarksEditing = true;
       callbacks.rerender();
     });
@@ -316,12 +336,13 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
     marksIn = document.createElement("input");
     marksIn.type = "text";
     marksIn.className = "sh-input sh-flex-1";
+    setKey(marksIn, "ky-marks-input");
     marksIn.maxLength = 200;
     marksIn.value = initialMarksVal;
     marksIn.placeholder = "纸面 ×/☆ 母题提示（如 1.4× 思路卡死，1.9☆ 陷阱），留空可清空";
     marksIn.setAttribute("aria-label", "本周纸面三符母题提示");
 
-    marksIn.addEventListener("input", () => {
+    on(marksIn, "input", () => {
       const curVal = String(marksIn.value || "");
       if (curVal.trim() === basePaperMarks) {
         uiState.kyMarksDraft = null;
@@ -330,7 +351,7 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
       }
       syncMarksDirtyStyle();
     });
-    marksIn.addEventListener("keydown", (e) => {
+    on(marksIn, "keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
         saveMarks();
@@ -344,13 +365,13 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
 
     saveMarksBtn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", `${ICONS.pen(12)}<span>保存备注</span>`);
     saveMarksBtn.type = "button";
-    saveMarksBtn.addEventListener("click", saveMarks);
+    on(saveMarksBtn, "click", saveMarks);
     syncMarksDirtyStyle();
     marksWrap.appendChild(saveMarksBtn);
 
     const cancelMarksBtn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", "取消");
     cancelMarksBtn.type = "button";
-    cancelMarksBtn.addEventListener("click", () => {
+    on(cancelMarksBtn, "click", () => {
       uiState.kyMarksDraft = null;
       uiState.kyMarksEditing = false;
       callbacks.rerender();
@@ -363,12 +384,12 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
   // ==========================================================================
   // 双栏主体：左栏 1.35fr（考纲灯树） / 右栏 1fr（实体 WIP ≤ 2 双槽位 + 折叠手风琴）
   // ==========================================================================
-  const split = el("div", "sh-ky-split");
-  const leftCol = el("div", "sh-col");
-  const rightCol = el("div", "sh-col");
+  const split = setKey(el("div", "sh-ky-split"), "ky-split");
+  const leftCol = setKey(el("div", "sh-col"), "ky-left");
+  const rightCol = setKey(el("div", "sh-col"), "ky-right");
 
   // --- 左栏：考纲状态灯树 ---
-  const treeCard = el("section", "sh-card");
+  const treeCard = setKey(el("section", "sh-card"), "ky-tree");
   const tHead = el("div", "sh-card-head");
   tHead.appendChild(el("div", "sh-card-title", `考纲灯树（${summary.totals.total}）`));
   tHead.appendChild(el("span", "sh-muted-tag", `绿灯 ${summary.totals.green}/${summary.totals.total}（${summary.totals.greenPct}%）`));
@@ -398,7 +419,7 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
       const dotHtml = dotTone ? `<span class="sh-ky-lamp sh-ky-lamp-${dotTone}" aria-hidden="true"></span>` : "";
       const tab = el("button", `sh-underline-tab ${uiState.kyLampFilter === fKey ? "is-active" : ""}`, `${dotHtml}<span>${fLabel}</span>`);
       tab.type = "button";
-      tab.addEventListener("click", () => {
+      on(tab, "click", () => {
         if (uiState.kyLampFilter === fKey) return;
         uiState.kyLampFilter = fKey;
         uiState.kyFilterChOpen = {};
@@ -416,7 +437,7 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
       if (!visiblePoints.length) continue;
       renderedChapters++;
 
-      const details = el("details", "sh-details sh-ky-chapter");
+      const details = setKey(el("details", "sh-details sh-ky-chapter"), `ky-ch-${ch.id}`);
       const isFiltered = uiState.kyLampFilter !== "all";
       const openStateKey = `kyChOpen_${ch.id}`;
       if (isFiltered) {
@@ -437,7 +458,7 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
       const sumRight = el("span", "sh-muted-tag", sumCounts.join(" · "));
       sumEl.appendChild(sumLeft);
       sumEl.appendChild(sumRight);
-      sumEl.addEventListener("click", () => {
+      on(sumEl, "click", () => {
         if (isFiltered) {
           if (!uiState.kyFilterChOpen) uiState.kyFilterChOpen = {};
           uiState.kyFilterChOpen[ch.id] = !details.open;
@@ -451,7 +472,7 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
       for (const pt of visiblePoints) {
         const meta = pt.statusMeta || KAOYAN_POINT_STATUSES.untested;
         const isPtOpen = uiState.kyActivePointId === pt.id;
-        const rowWrap = el("div", `sh-ky-point-row ${isPtOpen ? "is-open" : ""}`);
+        const rowWrap = setKey(el("div", `sh-ky-point-row ${isPtOpen ? "is-open" : ""}`), `ky-pt-${pt.id}`);
 
         const rightMetaParts = [];
         if (pt.leitner_box > 0) rightMetaParts.push(`Box ${pt.leitner_box}`);
@@ -472,34 +493,36 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
           </div>
           ${subParts.length ? `<div class="sh-ky-point-sub">${subParts.join(" · ")}</div>` : ""}
         `;
-        trigger.addEventListener("click", () => {
+        on(trigger, "click", () => {
           uiState.kyActivePointId = isPtOpen ? null : pt.id;
           callbacks.rerender();
         });
         rowWrap.appendChild(trigger);
 
-        // 点击考点原地展开微操作条
+        // 点击考点原地展开微操作条（CSS Grid 0fr -> 1fr 平滑进场）
         if (isPtOpen) {
-          const microBar = el("div", "sh-ky-point-actions");
+          const collapse = setKey(el("div", "sh-collapse is-open"), `ky-pt-act-${pt.id}`);
+          const microBar = el("div", "sh-collapse-inner sh-ky-point-actions");
           if (pt.paper_ref) {
             const copyRefBtn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", `${ICONS.copy(12)}<span>复制 ${escapeHtml(pt.paper_ref)}</span>`);
             copyRefBtn.type = "button";
-            copyRefBtn.addEventListener("click", () => copyTextSafe(pt.paper_ref, store, `已复制 ${pt.paper_ref}`));
+            on(copyRefBtn, "click", () => copyTextSafe(pt.paper_ref, store, `已复制 ${pt.paper_ref}`));
             microBar.appendChild(copyRefBtn);
           }
           const openExamMini = el("button", "sh-btn sh-btn-ghost sh-btn-sm", `${ICONS.fileText(12)}<span>打开周测卷</span>`);
           openExamMini.type = "button";
-          openExamMini.addEventListener("click", () => openWeeklyDoc(store, cw.exam_path, `${cw.week_id} 周测卷`));
+          on(openExamMini, "click", () => openWeeklyDoc(store, cw.exam_path, `${cw.week_id} 周测卷`));
           microBar.appendChild(openExamMini);
 
           const copyPtBtn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", "复制考点摘要");
           copyPtBtn.type = "button";
-          copyPtBtn.addEventListener("click", () => {
+          on(copyPtBtn, "click", () => {
             const snippet = `[${meta.label}] ${ch.subject}·${pt.name}${pt.paper_ref ? ` (${pt.paper_ref})` : ""}${pt.last_error ? ` — ${pt.last_error}` : ""}`;
             copyTextSafe(snippet, store, "已复制考点摘要");
           });
           microBar.appendChild(copyPtBtn);
-          rowWrap.appendChild(microBar);
+          collapse.appendChild(microBar);
+          rowWrap.appendChild(collapse);
         }
 
         ptList.appendChild(rowWrap);
@@ -518,7 +541,7 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
 
   // --- 右栏：下周待修队列（实体 WIP ≤ 2 双槽位 + 默认折叠手风琴） ---
   const rq = summary.repairQueue;
-  const queueCard = el("section", "sh-card");
+  const queueCard = setKey(el("section", "sh-card"), "ky-queue");
   const qHead = el("div", "sh-card-head");
   qHead.appendChild(el("div", "sh-card-title", `下周待修队列 · ${escapeHtml(rq.nextWeekId)}`));
   qHead.appendChild(el("span", "sh-muted-tag", `WIP ${rq.wipPriority.length}/${rq.wipLimit}（WIP ≤ ${rq.wipLimit}）`));
@@ -574,9 +597,9 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
     // 顺延修复队列：默认折叠手风琴
     const renderAccordion = (stateKey, title, items) => {
       if (!items.length) return;
-      const acc = el("details", "sh-details sh-ky-accordion");
+      const acc = setKey(el("details", "sh-details sh-ky-accordion"), `ky-acc-${stateKey}`);
       if (uiState[stateKey]) acc.open = true;
-      acc.addEventListener("toggle", () => {
+      on(acc, "toggle", () => {
         uiState[stateKey] = acc.open;
       });
       acc.appendChild(

@@ -3,7 +3,7 @@
 
 import { ICONS } from "../icons.js";
 import { diffDays, isSafeExternalUrl } from "../core.js";
-import { el, escapeHtml } from "./shared.js";
+import { el, on, setKey, escapeHtml } from "./shared.js";
 
 function resolveRelativeHomeworkPath(href) {
   const raw = String(href || "").trim().replace(/^\.\//, "");
@@ -83,7 +83,7 @@ export function renderHomeworkBoard(container, store, uiState, callbacks) {
     uiState.hwCourse = "全部课程";
   }
 
-  const root = el("div", "sh-view sh-hw");
+  const root = setKey(el("div", "sh-view sh-hw"), "view-hw");
 
   // 头部无框单行出版物指标带（接入融合顶栏，降级原塞满徽章的卡片标尺）
   const ruler = el("section", "sh-hw-ruler");
@@ -108,12 +108,12 @@ export function renderHomeworkBoard(container, store, uiState, callbacks) {
   if (misplaced.length > 0) {
     const tidyBtn = el("button", "sh-btn sh-btn-pine sh-btn-sm", `${ICONS.archive(13)}<span>一键整理（${misplaced.length}）</span>`);
     tidyBtn.type = "button";
-    tidyBtn.addEventListener("click", () => store.tidyCompletedHomeworks());
+    on(tidyBtn, "click", () => store.tidyCompletedHomeworks());
     rulerRight.appendChild(tidyBtn);
   }
   const openRaw = el("button", "sh-link-btn is-muted", "索引原文");
   openRaw.type = "button";
-  openRaw.addEventListener("click", () => store.openFile("作业/00-作业索引.md"));
+  on(openRaw, "click", () => store.openFile("作业/00-作业索引.md"));
   rulerRight.appendChild(openRaw);
   rTop.appendChild(rulerRight);
 
@@ -127,7 +127,7 @@ export function renderHomeworkBoard(container, store, uiState, callbacks) {
   }
 
   // 筛选条
-  const filterRow = el("div", "sh-filter-row");
+  const filterRow = setKey(el("div", "sh-filter-row"), "hw-filters");
   for (const [k, l] of [
     ["all", "全部待办"],
     ["urgent", "3日内紧急"],
@@ -135,7 +135,7 @@ export function renderHomeworkBoard(container, store, uiState, callbacks) {
   ]) {
     const b = el("button", `sh-chip-btn ${uiState.hwFilter === k ? "is-active" : ""}`, l);
     b.type = "button";
-    b.addEventListener("click", () => {
+    on(b, "click", () => {
       uiState.hwFilter = k;
       callbacks.rerender();
     });
@@ -144,6 +144,7 @@ export function renderHomeworkBoard(container, store, uiState, callbacks) {
 
   const sel = document.createElement("select");
   sel.className = "sh-select";
+  setKey(sel, "hw-course-sel");
   for (const cn of courseNames) {
     const o = document.createElement("option");
     o.value = cn;
@@ -151,7 +152,7 @@ export function renderHomeworkBoard(container, store, uiState, callbacks) {
     if (uiState.hwCourse === cn) o.selected = true;
     sel.appendChild(o);
   }
-  sel.addEventListener("change", () => {
+  on(sel, "change", () => {
     uiState.hwCourse = sel.value;
     callbacks.rerender();
   });
@@ -211,9 +212,9 @@ export function renderHomeworkBoard(container, store, uiState, callbacks) {
   }
 
   // 已完成折叠预览（持久化展开状态、恢复内链、支持超 15 条展开全部）
-  const doneSec = el("details", "sh-card sh-details");
+  const doneSec = setKey(el("details", "sh-card sh-details"), "hw-done-sec");
   if (uiState.hwDoneOpen) doneSec.open = true;
-  doneSec.addEventListener("toggle", () => {
+  on(doneSec, "toggle", () => {
     uiState.hwDoneOpen = doneSec.open;
   });
   doneSec.appendChild(el("summary", "sh-details-sum", `已完成记录（${doneAll.length} 项）`));
@@ -232,7 +233,7 @@ export function renderHomeworkBoard(container, store, uiState, callbacks) {
       showAllDone ? "仅显示最近 15 条" : `展开全部已完成（共 ${doneAll.length} 项）`
     );
     moreBtn.type = "button";
-    moreBtn.addEventListener("click", () => {
+    on(moreBtn, "click", () => {
       uiState.hwDoneShowAll = !showAllDone;
       callbacks.rerender();
     });
@@ -246,20 +247,24 @@ export function renderHomeworkBoard(container, store, uiState, callbacks) {
 }
 
 function renderDoneHwRow(it, store, checkboxTitle) {
-  const row = el("div", "sh-hw-row is-done");
+  const row = setKey(el("div", "sh-hw-row is-done"), `hw-done-${it.lineIndex}-${it.title}`);
   const cb = document.createElement("input");
   cb.type = "checkbox";
   cb.className = "sh-checkbox";
   cb.checked = true;
   cb.title = checkboxTitle;
-  cb.addEventListener("change", async () => {
+  on(cb, "change", async () => {
+    row.classList?.remove("is-done");
     let ok = false;
     try {
       ok = await store.toggleHomework(it, false);
     } catch (_) {
       ok = false;
     }
-    if (!ok) cb.checked = true;
+    if (!ok) {
+      cb.checked = true;
+      row.classList?.add("is-done");
+    }
   });
   row.appendChild(cb);
 
@@ -267,7 +272,7 @@ function renderDoneHwRow(it, store, checkboxTitle) {
   if (it.linkPath) {
     const tBtn = el("button", "sh-link-btn", `<strong>${escapeHtml(it.course)}</strong>｜${escapeHtml(it.title)}`);
     tBtn.type = "button";
-    tBtn.addEventListener("click", () => store.openFile(it.linkPath));
+    on(tBtn, "click", () => store.openFile(it.linkPath));
     info.appendChild(tBtn);
   } else {
     info.appendChild(el("div", "sh-item-title", `${escapeHtml(it.course)}｜${escapeHtml(it.title)}`));
@@ -281,21 +286,31 @@ function renderDoneHwRow(it, store, checkboxTitle) {
 
 function renderHwItem(hw, today, store) {
   const left = hw.due ? diffDays(hw.due, today) : null;
-  const row = el("div", "sh-hw-row");
+  const row = setKey(el("div", "sh-hw-row"), `hw-todo-${hw.lineIndex}-${hw.title}`);
 
   const cb = document.createElement("input");
   cb.type = "checkbox";
   cb.className = "sh-checkbox";
-  cb.addEventListener("change", async () => {
-    const ok = await store.toggleHomework(hw, true);
-    if (!ok) cb.checked = !!hw.completed;
+  // 0ms 乐观勾选 + 失败回滚
+  on(cb, "change", async () => {
+    row.classList?.add("is-done");
+    let ok = false;
+    try {
+      ok = await store.toggleHomework(hw, true);
+    } catch (_) {
+      ok = false;
+    }
+    if (!ok) {
+      cb.checked = !!hw.completed;
+      row.classList?.remove("is-done");
+    }
   });
   row.appendChild(cb);
 
   const info = el("div", "sh-item-main");
   const tBtn = el("button", "sh-link-btn", `<strong>${escapeHtml(hw.course)}</strong>｜${escapeHtml(hw.title)}`);
   tBtn.type = "button";
-  tBtn.addEventListener("click", () => store.openFile(hw.linkPath || "作业/00-作业索引.md"));
+  on(tBtn, "click", () => store.openFile(hw.linkPath || "作业/00-作业索引.md"));
   info.appendChild(tBtn);
 
   if (hw.note) {
@@ -362,11 +377,11 @@ function renderHwItem(hw, today, store) {
     }
   }
 
-  dateInput.addEventListener("change", () => {
+  on(dateInput, "change", () => {
     applyDue(dateInput.value || "");
   });
   if (clearBtn) {
-    clearBtn.addEventListener("click", () => {
+    on(clearBtn, "click", () => {
       applyDue("");
     });
   }
