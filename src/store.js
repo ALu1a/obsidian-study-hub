@@ -115,6 +115,7 @@ export class StudyHubStore {
     this._writeQueues = new Map();  // path -> Promise
     this._writingPaths = new Map(); // path -> { count, lastWriteAt }
     this._refreshGen = 0;
+    this._disposed = false;
     this._pendingExternalRefresh = false;
     this._pendingRefreshTimer = null;
     this._notifiedReadErrors = new Set();
@@ -253,6 +254,28 @@ export class StudyHubStore {
     return await entry.undoFn();
   }
 
+  _hasActiveVaultWrites() {
+    for (const [p, rec] of this._writingPaths.entries()) {
+      if (p === "__plugin_data__") continue;
+      if (rec && rec.count > 0) return true;
+    }
+    return false;
+  }
+
+  _schedulePendingRefresh(delay = 450) {
+    if (this._disposed || this._pendingRefreshTimer) return;
+    this._pendingRefreshTimer = setTimeout(() => {
+      this._pendingRefreshTimer = null;
+      if (this._disposed || !this._pendingExternalRefresh) return;
+      if (this._hasActiveVaultWrites()) {
+        this._schedulePendingRefresh(450);
+        return;
+      }
+      this._pendingExternalRefresh = false;
+      this.refresh();
+    }, delay);
+  }
+
   _markWriteStart(path) {
     const prev = this._writingPaths.get(path) || { count: 0, lastWriteAt: 0 };
     this._writingPaths.set(path, { count: prev.count + 1, lastWriteAt: prev.lastWriteAt });
@@ -264,6 +287,18 @@ export class StudyHubStore {
       count: Math.max(0, prev.count - 1),
       lastWriteAt: Date.now(),
     });
+    if (
+      path !== "__plugin_data__" &&
+      !this._disposed &&
+      this._pendingExternalRefresh &&
+      !this._hasActiveVaultWrites()
+    ) {
+      if (this._pendingRefreshTimer) {
+        clearTimeout(this._pendingRefreshTimer);
+        this._pendingRefreshTimer = null;
+      }
+      this._schedulePendingRefresh(450);
+    }
   }
 
   _enqueueWrite(path, taskFn) {
@@ -291,26 +326,20 @@ export class StudyHubStore {
   }
 
   scheduleRefresh(delay = 220, changedPath = null) {
+    if (this._disposed) return;
     if (changedPath) {
       const rec = this._writingPaths.get(changedPath);
       const isSelf = Boolean(rec && (rec.count > 0 || Date.now() - rec.lastWriteAt < 400));
       if (isSelf) {
         this._pendingExternalRefresh = true;
-        if (!this._pendingRefreshTimer) {
-          this._pendingRefreshTimer = setTimeout(() => {
-            this._pendingRefreshTimer = null;
-            if (this._pendingExternalRefresh) {
-              this._pendingExternalRefresh = false;
-              this.refresh();
-            }
-          }, 450);
-        }
+        this._schedulePendingRefresh(450);
         return;
       }
     }
     if (this._refreshTimer) clearTimeout(this._refreshTimer);
     this._refreshTimer = setTimeout(() => {
       this._refreshTimer = null;
+      if (this._disposed) return;
       this._pendingExternalRefresh = false;
       this.refresh();
     }, delay);
@@ -1222,6 +1251,8 @@ export class StudyHubStore {
   }
 
   dispose() {
+    this._disposed = true;
+    this._pendingExternalRefresh = false;
     if (this._undoTimer) {
       clearTimeout(this._undoTimer);
       this._undoTimer = null;
