@@ -361,6 +361,31 @@ test("Issue #7: budget, tag editors, and milestones handle false/reject/success 
   }
 });
 
+test("Issue #60: IME composition Enter does not submit a tag", async () => {
+  const calls = [];
+  const store = createMockStore();
+  store.savePreferences = async (patch) => {
+    calls.push(patch);
+    store.state.preferences = { ...store.state.preferences, ...patch };
+    return true;
+  };
+
+  const container = new FakeElement("div");
+  renderProfileStudio(container, store, { shellWidth: 1280 });
+  const input = findTagBlocks(container)[0].querySelector("input");
+
+  input.value = "拼音候选";
+  await input.trigger("keydown", { key: "Enter", isComposing: true, keyCode: 13 });
+  await input.trigger("keydown", { key: "Enter", keyCode: 229 });
+  assert.equal(calls.length, 0);
+  assert.equal(input.value, "拼音候选");
+
+  await input.trigger("keydown", { key: "Enter", keyCode: 13 });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].blocked_keywords, ["线下", "拼音候选"]);
+  assert.equal(input.value, "");
+});
+
 test("Issue #14: delayed saves guard re-entry and read latest preferences instead of stale closures", async () => {
   const calls = [];
   const deferreds = [];
