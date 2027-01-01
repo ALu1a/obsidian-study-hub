@@ -16,12 +16,12 @@ import { renderProfileStudio } from "./views/ProfileStudio.js";
 const VIEW_TYPE_HUB = "study-hub-view";
 
 const TABS = [
-  { id: "command-center", label: "总指挥台", icon: ICONS.compass },
-  { id: "kaoyan", label: "28 考研", icon: ICONS.target },
-  { id: "review", label: "期末复习", icon: ICONS.book },
-  { id: "homework", label: "作业实验", icon: ICONS.checkSquare },
-  { id: "explorer", label: "机会库", icon: ICONS.inbox },
-  { id: "profile", label: "画像", icon: ICONS.sliders },
+  { id: "command-center", label: "总指挥台" },
+  { id: "kaoyan", label: "28 考研" },
+  { id: "review", label: "期末复习" },
+  { id: "homework", label: "作业实验" },
+  { id: "explorer", label: "机会库" },
+  { id: "profile", label: "画像" },
 ];
 
 class StudyHubShell {
@@ -70,7 +70,6 @@ class StudyHubShell {
     this._navEl.setAttribute("aria-label", "Study Hub 模块导航");
 
     // 持久化顶栏：mount() 阶段一次性创建 6 个 Tab 节点与滑动青绿底线指示器，永不销毁重建
-    this._tabNodes = new Map();
     for (const t of TABS) {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -104,7 +103,6 @@ class StudyHubShell {
     this._undoHost.style.display = "none";
 
     this._bodyEl = document.createElement("div");
-    this._bodyEl.className = "sh-body";
 
     this._rootEl.appendChild(this._topbarEl);
     this._rootEl.appendChild(this._undoHost);
@@ -118,7 +116,6 @@ class StudyHubShell {
       this.containerWidth = w;
       this.uiState.shellWidth = w;
       this._rootEl.classList.toggle("sh-narrow", w <= 768);
-      this._rootEl.classList.toggle("sh-compact", w < 760);
       this._rootEl.classList.toggle("sh-tight", w <= 480);
       this._syncTabIndicator();
       if (allowRerender && (prevNarrow !== (w <= 768) || prevCompact !== (w < 760)) && this.store.state.loaded) {
@@ -169,13 +166,9 @@ class StudyHubShell {
       this._resizeObserver.disconnect();
       this._resizeObserver = null;
     }
-    this._unloadQuizChild();
+    unloadQuizComponent(this.uiState);
     this.plugin._shells?.delete(this);
     window.removeEventListener("keydown", this._keyHandler);
-  }
-
-  _unloadQuizChild() {
-    unloadQuizComponent(this.uiState);
   }
 
   _getScrollParent() {
@@ -200,7 +193,7 @@ class StudyHubShell {
     this._saveCurrentScroll();
     if (this.activeTab === "review" && validTab !== "review" && this.uiState.quiz?.active) {
       this.uiState.quiz.active = false;
-      this._unloadQuizChild();
+      unloadQuizComponent(this.uiState);
     }
     this.activeTab = validTab;
     if (subState && typeof subState === "object") {
@@ -348,7 +341,7 @@ class StudyHubShell {
     const addPrimary = (key, html, onClick, extraCls = "sh-btn-primary") => {
       const b = document.createElement("button");
       b.type = "button";
-      b.className = `sh-btn ${extraCls} sh-btn-sm sh-topbar-cta`;
+      b.className = `sh-btn ${extraCls} sh-btn-sm`;
       b.setAttribute("data-key", key);
       b.innerHTML = html;
       on(b, "click", onClick);

@@ -76,6 +76,34 @@ function createMockElement(tag = "div") {
       children.push(child);
       return child;
     },
+    insertBefore(child, ref) {
+      const oldParent = child.parentElement;
+      if (oldParent && oldParent.children) {
+        const oldIdx = oldParent.children.indexOf(child);
+        if (oldIdx >= 0) oldParent.children.splice(oldIdx, 1);
+      }
+      child.parentElement = el;
+      const idx = ref ? children.indexOf(ref) : -1;
+      if (idx === -1) children.push(child);
+      else children.splice(idx, 0, child);
+      return child;
+    },
+    remove() {
+      const p = el.parentElement;
+      if (!p || !p.children) return;
+      const idx = p.children.indexOf(el);
+      if (idx >= 0) p.children.splice(idx, 1);
+      el.parentElement = null;
+    },
+    get firstElementChild() {
+      return children[0] || null;
+    },
+    get nextElementSibling() {
+      const p = el.parentElement;
+      if (!p || !p.children) return null;
+      const idx = p.children.indexOf(el);
+      return idx >= 0 ? (p.children[idx + 1] || null) : null;
+    },
     contains(target) {
       if (target === el) return true;
       return children.some((c) => c === target || (c.contains && c.contains(target)));
@@ -254,14 +282,13 @@ function createLoadedPlugin(t) {
   return { plugin, ...ctx };
 }
 
-async function mountTestShell(plugin, initialTab = "command-center") {
+async function mountTestShell(plugin) {
   const viewFactory = plugin._registeredViews.get("study-hub-view");
   assert.equal(typeof viewFactory, "function", "study-hub-view must be registered");
   const contentEl = createMockElement("div");
   const view = viewFactory({});
   view.containerEl = { children: [createMockElement("div"), contentEl] };
   await view.onOpen();
-  view.shell.activeTab = initialTab;
   return { view, shell: view.shell };
 }
 
@@ -426,7 +453,7 @@ test("Issue #24: startQuiz aborts when user switches away (even if switching bac
 
   // Switch away and stay away
   {
-    const { shell } = await mountTestShell(plugin, "command-center");
+    const { shell } = await mountTestShell(plugin);
     const gate = deferred();
     plugin.store.getQuestionsForCourse = () => gate.promise;
 
@@ -442,7 +469,7 @@ test("Issue #24: startQuiz aborts when user switches away (even if switching bac
 
   // Switch away and switch back to origin tab
   {
-    const { shell } = await mountTestShell(plugin, "command-center");
+    const { shell } = await mountTestShell(plugin);
     const gate = deferred();
     plugin.store.getQuestionsForCourse = () => gate.promise;
 
@@ -468,7 +495,7 @@ test("Issue #24: rapid startQuiz calls keep only the latest course (slow A vs fa
     { course: "courseB", displayName: "课程B", questionBankPath: "复习/courseB/questions/刷题总汇.md" },
   ];
 
-  const { shell } = await mountTestShell(plugin, "command-center");
+  const { shell } = await mountTestShell(plugin);
   const gateA = deferred();
   const gateB = deferred();
   const calls = [];
@@ -511,7 +538,7 @@ test("Issue #24 & #12: startQuiz ignores resolve/reject after destroy and notifi
 
   // Resolve after destroy -> no side effect
   {
-    const { shell } = await mountTestShell(plugin, "command-center");
+    const { shell } = await mountTestShell(plugin);
     const gate = deferred();
     plugin.store.getQuestionsForCourse = () => gate.promise;
 
@@ -527,7 +554,7 @@ test("Issue #24 & #12: startQuiz ignores resolve/reject after destroy and notifi
 
   // Reject after destroy -> silent
   {
-    const { shell } = await mountTestShell(plugin, "command-center");
+    const { shell } = await mountTestShell(plugin);
     const gate = deferred();
     plugin.store.getQuestionsForCourse = () => gate.promise;
 
@@ -541,7 +568,7 @@ test("Issue #24 & #12: startQuiz ignores resolve/reject after destroy and notifi
 
   // Reject after switching tab -> silent
   {
-    const { shell } = await mountTestShell(plugin, "command-center");
+    const { shell } = await mountTestShell(plugin);
     const gate = deferred();
     plugin.store.getQuestionsForCourse = () => gate.promise;
 
@@ -557,7 +584,7 @@ test("Issue #24 & #12: startQuiz ignores resolve/reject after destroy and notifi
 
   // Reject while still active -> catches error and shows Notice
   {
-    const { shell } = await mountTestShell(plugin, "command-center");
+    const { shell } = await mountTestShell(plugin);
     const origWarn = console.warn;
     console.warn = () => {};
     t.after(() => { console.warn = origWarn; });
@@ -617,7 +644,7 @@ test("P2: shell keeps the same topbar, navigation, and tab nodes across render a
   const { plugin } = createLoadedPlugin(t);
   await plugin.onload();
   plugin.store.refresh = async () => true;
-  const { shell } = await mountTestShell(plugin, "command-center");
+  const { shell } = await mountTestShell(plugin);
   const topbar = shell._topbarEl;
   const nav = shell._navEl;
   const kaoyanEntry = shell._tabNodes.get("kaoyan");

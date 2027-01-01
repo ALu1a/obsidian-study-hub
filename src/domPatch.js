@@ -1,15 +1,11 @@
 // 零依赖局部增量 DOM 差分引擎、事件保活代理与原生微交互工具（FLIP / Tab 指示器 / View Transitions）
 
-export function prefersReducedMotion() {
-  try {
-    return Boolean(
-      typeof window !== "undefined" &&
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches
-    );
-  } catch (_) {
-    return false;
-  }
+function prefersReducedMotion() {
+  return Boolean(
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
 }
 
 export function setKey(node, key) {
@@ -17,9 +13,6 @@ export function setKey(node, key) {
   const k = String(key);
   if (typeof node.setAttribute === "function") {
     node.setAttribute("data-key", k);
-  }
-  if (node.dataset) {
-    node.dataset.key = k;
   }
   return node;
 }
@@ -31,6 +24,16 @@ function getKey(node) {
   return "";
 }
 
+function bindProxy(node, type) {
+  if (!node.__shEvBound) node.__shEvBound = Object.create(null);
+  if (node.__shEvBound[type] || typeof node.addEventListener !== "function") return;
+  node.__shEvBound[type] = true;
+  node.addEventListener(type, (ev) => {
+    const fn = node.__shEv?.[type];
+    if (typeof fn === "function") return fn.call(node, ev);
+  });
+}
+
 /**
  * 托管事件绑定：在节点复用（morph）时仅替换 __shEv 回调引用，避免旧闭包残留与重复监听
  * 同时保持底层真实 addEventListener 注册，100% 兼容单测 FakeDOM 的 dispatch/trigger
@@ -38,15 +41,8 @@ function getKey(node) {
 export function on(node, type, handler) {
   if (!node || !type || typeof handler !== "function") return node;
   if (!node.__shEv) node.__shEv = Object.create(null);
-  if (!node.__shEvBound) node.__shEvBound = Object.create(null);
   node.__shEv[type] = handler;
-  if (!node.__shEvBound[type] && typeof node.addEventListener === "function") {
-    node.__shEvBound[type] = true;
-    node.addEventListener(type, (ev) => {
-      const fn = node.__shEv?.[type];
-      if (typeof fn === "function") return fn.call(node, ev);
-    });
-  }
+  bindProxy(node, type);
   return node;
 }
 
@@ -54,16 +50,9 @@ function syncHandlers(fromEl, toEl) {
   const nextEv = toEl.__shEv;
   if (nextEv) {
     if (!fromEl.__shEv) fromEl.__shEv = Object.create(null);
-    if (!fromEl.__shEvBound) fromEl.__shEvBound = Object.create(null);
     for (const type of Object.keys(nextEv)) {
       fromEl.__shEv[type] = nextEv[type];
-      if (!fromEl.__shEvBound[type] && typeof fromEl.addEventListener === "function") {
-        fromEl.__shEvBound[type] = true;
-        fromEl.addEventListener(type, (ev) => {
-          const fn = fromEl.__shEv?.[type];
-          if (typeof fn === "function") return fn.call(fromEl, ev);
-        });
-      }
+      bindProxy(fromEl, type);
     }
     for (const oldType of Object.keys(fromEl.__shEv)) {
       if (!(oldType in nextEv)) delete fromEl.__shEv[oldType];
@@ -120,12 +109,7 @@ function syncLiveProps(fromEl, toEl, focusedEditable) {
       }
     }
     if (fromEl.disabled !== toEl.disabled) fromEl.disabled = toEl.disabled;
-  } else if (tag === "TEXTAREA") {
-    if (!focusedEditable && fromEl.value !== toEl.value) {
-      fromEl.value = toEl.value;
-    }
-    if (fromEl.disabled !== toEl.disabled) fromEl.disabled = toEl.disabled;
-  } else if (tag === "SELECT") {
+  } else if (tag === "TEXTAREA" || tag === "SELECT") {
     if (!focusedEditable && fromEl.value !== toEl.value) {
       fromEl.value = toEl.value;
     }
@@ -145,13 +129,6 @@ function syncLiveProps(fromEl, toEl, focusedEditable) {
 export function patchChildren(parentEl, nextNodes) {
   if (!parentEl) return;
   const nextList = Array.from(nextNodes || []);
-
-  // 轻量测试桩无 insertBefore 时降级为整批替换
-  if (typeof parentEl.insertBefore !== "function") {
-    if (typeof parentEl.empty === "function") parentEl.empty();
-    for (const n of nextList) parentEl.appendChild(n);
-    return;
-  }
 
   const existingChildren = Array.from(parentEl.children || []);
   const existingByKey = new Map();
@@ -204,7 +181,7 @@ export function patchChildren(parentEl, nextNodes) {
   }
 }
 
-export function morphElement(fromEl, toEl) {
+function morphElement(fromEl, toEl) {
   if (!fromEl || !toEl || fromEl === toEl) return;
 
   const focused = isFocusedEditable(fromEl);
@@ -286,7 +263,7 @@ function patchChildNodes(parentEl, nextNodes) {
 }
 
 /**
- * 原生 FLIP 列表滑位（约 25 行，纯 GPU transform 驱动，180ms 强减速曲线）
+ * 原生 FLIP 列表滑位（纯 GPU transform 驱动，180ms 强减速曲线）
  */
 export function flipMove(containerEl, selector, mutateFn, { duration = 180 } = {}) {
   if (!containerEl || prefersReducedMotion() || typeof containerEl.querySelectorAll !== "function") {
