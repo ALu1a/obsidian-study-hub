@@ -774,18 +774,15 @@ export function buildCalendarEvents(exams, homeworks, opportunities, options = {
   if (mode !== "active-opp") {
     for (const ev of kyItems) {
       if (!ev || !isValidYmdDate(ev.date)) continue;
-      const done = Boolean(ev.done ?? ev.passed);
+      const done = Boolean(ev.done);
       const isExam = ev.kind === "exam";
       events.push({
-        id: `ky-${ev.id || ev.date}`,
         date: ev.date,
         kind: done ? "kaoyan-done" : "kaoyan",
         badge: ev.badge || (done ? "已过节点" : (isExam ? "考研初试" : "考研节点")),
         title: ev.title || "考研日程",
         meta: ev.note || ev.criteria || "",
         path: ev.path || "考研/planning/02_阶段规划与复盘.md",
-        kaoyanEventId: ev.id || "",
-        payload: ev,
       });
     }
   }
@@ -796,28 +793,24 @@ export function buildCalendarEvents(exams, homeworks, opportunities, options = {
       const past = typeof ex.examPassed === "boolean" ? ex.examPassed : ex.examDate < today;
       const isClosed = String(ex.examType || "").includes("闭卷");
       events.push({
-        id: `exam-${ex.course}`,
         date: ex.examDate,
         kind: past ? "exam-done" : (isClosed ? "exam-closed" : "exam-open"),
         badge: past ? "已考" : (isClosed ? "闭卷" : "开卷"),
         title: ex.displayName || ex.course,
         meta: [ex.examTime, ex.examRoom].filter(Boolean).join(" · "),
         path: ex.archivePath,
-        payload: ex,
       });
     }
 
     for (const hw of homeworks || []) {
       if (hw.completed || !hw.due) continue;
       events.push({
-        id: `hw-${hw.id}`,
         date: hw.due,
         kind: "homework",
         badge: "作业",
         title: `${hw.course}｜${hw.title}`,
         meta: hw.note || "待提交作业",
         path: hw.linkPath || "作业/00-作业索引.md",
-        payload: hw,
       });
     }
   }
@@ -829,13 +822,11 @@ export function buildCalendarEvents(exams, homeworks, opportunities, options = {
       const dl = opp.next_deadline;
       if (!isValidYmdDate(dl) || dl < today) continue;
       events.push({
-        id: `opp-${opp.id}`,
         date: dl,
         kind: "opportunity",
         badge: opp.status === "active" ? "在研机会" : "收藏机会",
         title: opp.name,
         meta: `${opp.direction} · ${opp.org || ""}`,
-        url: opp.entry_url || "",
         oppId: opp.id,
         payload: opp,
       });
@@ -850,23 +841,33 @@ export function buildCalendarEvents(exams, homeworks, opportunities, options = {
 // 5. 机会分诊状态机 & 周工时计算（纯函数）
 // ============================================================================
 
-function isNonNegativeFiniteNumber(x) {
-  return typeof x === "number" && Number.isFinite(x) && x >= 0;
+export function isNonNegFiniteHours(v) {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0;
+}
+
+export function getOppDefaultWeeklyHoursUpper(opp) {
+  if (Array.isArray(opp?.weekly_hours)) {
+    const hi = typeof opp.weekly_hours[1] === "number" ? opp.weekly_hours[1] : opp.weekly_hours[0];
+    if (isNonNegFiniteHours(hi)) return hi;
+  } else if (isNonNegFiniteHours(opp?.weekly_hours)) {
+    return opp.weekly_hours;
+  }
+  return 0;
+}
+
+export function getOppEffectiveWeeklyHours(opp) {
+  const custom = opp?.user?.custom_weekly_hours;
+  if (isNonNegFiniteHours(custom)) {
+    return custom;
+  }
+  return getOppDefaultWeeklyHoursUpper(opp);
 }
 
 export function computeActiveWeeklyHours(opportunities) {
   let sum = 0;
   for (const opp of opportunities || []) {
     if (opp.status !== "active") continue;
-    const custom = opp.user && opp.user.custom_weekly_hours;
-    if (isNonNegativeFiniteNumber(custom)) {
-      sum += custom;
-    } else if (Array.isArray(opp.weekly_hours)) {
-      const hi = typeof opp.weekly_hours[1] === "number" ? opp.weekly_hours[1] : opp.weekly_hours[0];
-      if (isNonNegativeFiniteNumber(hi)) sum += hi;
-    } else if (isNonNegativeFiniteNumber(opp.weekly_hours)) {
-      sum += opp.weekly_hours;
-    }
+    sum += getOppEffectiveWeeklyHours(opp);
   }
   return Math.round(sum * 10) / 10;
 }
@@ -903,12 +904,9 @@ export function applyOpportunityAction(opportunities, oppId, action, extra = {},
     if (typeof extra.note === "string") target.user.note = extra.note;
     if (
       extra.custom_weekly_hours === null ||
-      (isNonNegativeFiniteNumber(extra.custom_weekly_hours) && extra.custom_weekly_hours <= 20)
+      (isNonNegFiniteHours(extra.custom_weekly_hours) && extra.custom_weekly_hours <= 20)
     ) {
       target.user.custom_weekly_hours = extra.custom_weekly_hours;
-    }
-    if (Array.isArray(extra.checklist)) {
-      target.user.checklist = extra.checklist;
     }
   }
 
@@ -926,48 +924,15 @@ export const KAOYAN_WEEK_MODES = [
 ];
 
 export const KAOYAN_POINT_STATUSES = {
-  deep_red: { key: "deep_red", label: "深红", tone: "deepred", box: 1, intervalWeeks: 1, priority: 0 },
-  red: { key: "red", label: "红灯", tone: "cinnabar", box: 1, intervalWeeks: 1, priority: 1 },
-  yellow: { key: "yellow", label: "黄灯", tone: "ochre", box: 2, intervalWeeks: 2, priority: 2 },
-  green: { key: "green", label: "绿灯", tone: "pine", box: 3, intervalWeeks: 4, priority: 3 },
-  untested: { key: "untested", label: "未测", tone: "muted", box: 0, intervalWeeks: 0, priority: 4 },
+  deep_red: { key: "deep_red", label: "深红", tone: "deepred", box: 1, priority: 0 },
+  red: { key: "red", label: "红灯", tone: "cinnabar", box: 1, priority: 1 },
+  yellow: { key: "yellow", label: "黄灯", tone: "ochre", box: 2, priority: 2 },
+  green: { key: "green", label: "绿灯", tone: "pine", box: 3, priority: 3 },
+  untested: { key: "untested", label: "未测", tone: "muted", box: 0, priority: 4 },
 };
 
 const VALID_WEEK_MODE_KEYS = new Set(KAOYAN_WEEK_MODES.map(m => m.key));
 const VALID_POINT_STATUS_KEYS = new Set(Object.keys(KAOYAN_POINT_STATUSES));
-
-export function createEmptyKaoyanState() {
-  return {
-    schema_version: 2,
-    enabled: true,
-    title: "28 考研 · 跨考工科",
-    subtitle: "",
-    target_exam_date: "",
-    target_exam_label: "28 考研初试（参考暂拟）",
-    wip_limit: 2,
-    links: {
-      index: "考研/00-考研索引.md",
-      school: "考研/planning/01_择校与考纲档案.md",
-      roadmap: "考研/planning/02_阶段规划与复盘.md",
-    },
-    schedule_notes: [],
-    current_week: {
-      week_id: "W01",
-      week_num: 1,
-      label: "W01",
-      start: "",
-      end: "",
-      mode: "full",
-      exam_path: "考研/weekly/W01_Exam.md",
-      report_path: "考研/weekly/W01_Report.md",
-      paper_marks: "",
-      checklist: [],
-    },
-    weeks_history: [],
-    syllabus: [],
-    updated_at: null,
-  };
-}
 
 function parseWeekNumber(val, fallback = 1) {
   if (typeof val === "number" && Number.isInteger(val) && val > 0) return val;
@@ -1069,10 +1034,6 @@ export function normalizeKaoyanState(data) {
         })
     : [];
 
-  const weeksHistory = Array.isArray(data.weeks_history)
-    ? data.weeks_history.filter(w => w && typeof w === "object")
-    : [];
-
   return {
     ...data,
     schema_version: Number(data.schema_version) || 2,
@@ -1097,7 +1058,6 @@ export function normalizeKaoyanState(data) {
       paper_marks: String(rawCw.paper_marks || "").trim().slice(0, 200),
       checklist,
     },
-    weeks_history: weeksHistory,
     syllabus,
     updated_at: data.updated_at || null,
   };
@@ -1108,12 +1068,12 @@ export function computeKaoyanSummary(stateData, today = todayYMD()) {
   if (!norm || norm.enabled === false) return null;
 
   const cw = norm.current_week;
-  const modeMeta = KAOYAN_WEEK_MODES.find(m => m.key === cw.mode) || KAOYAN_WEEK_MODES[0];
+  const modeMeta = KAOYAN_WEEK_MODES.find(m => m.key === cw.mode);
   const checklistTotal = cw.checklist.length;
   const checklistDone = cw.checklist.filter(it => it.done).length;
   const checklistPct = checklistTotal > 0 ? Math.round((checklistDone / checklistTotal) * 100) : 0;
 
-  const examDaysLeft = isValidYmdDate(norm.target_exam_date) ? diffDays(norm.target_exam_date, today) : null;
+  const examDaysLeft = norm.target_exam_date ? diffDays(norm.target_exam_date, today) : null;
 
   // 临近客观日程（当前进行中或 7 天内临近）
   const upcomingNotes = norm.schedule_notes
@@ -1138,7 +1098,7 @@ export function computeKaoyanSummary(stateData, today = todayYMD()) {
       path: norm.links?.roadmap || "考研/planning/02_阶段规划与复盘.md",
     });
   }
-  if (isValidYmdDate(norm.target_exam_date)) {
+  if (norm.target_exam_date) {
     calendarEvents.push({
       id: "target-exam",
       date: norm.target_exam_date,
@@ -1171,7 +1131,6 @@ export function computeKaoyanSummary(stateData, today = todayYMD()) {
 
       const queueItem = {
         ...pt,
-        chapterId: ch.id,
         chapterTitle: ch.title,
         subject: ch.subject,
         statusMeta: KAOYAN_POINT_STATUSES[pt.status],
@@ -1182,17 +1141,13 @@ export function computeKaoyanSummary(stateData, today = todayYMD()) {
       return {
         ...pt,
         statusMeta: KAOYAN_POINT_STATUSES[pt.status],
-        isUrgent,
-        isDue,
       };
     });
 
-    const greenPct = counts.total > 0 ? Math.round((counts.green / counts.total) * 100) : 0;
     return {
       ...ch,
       points: enrichedPoints,
       counts,
-      greenPct,
       hasAlert: counts.deep_red > 0 || counts.red > 0,
     };
   });
@@ -1213,9 +1168,7 @@ export function computeKaoyanSummary(stateData, today = todayYMD()) {
   const wipDeferred = urgentRed.slice(wipLimit);
 
   return {
-    today,
     title: norm.title,
-    subtitle: norm.subtitle,
     examDaysLeft,
     links: norm.links,
     currentWeek: {
@@ -1231,14 +1184,11 @@ export function computeKaoyanSummary(stateData, today = todayYMD()) {
     totals,
     repairQueue: {
       wipLimit,
-      nextWeekNum,
       nextWeekId: formatWeekId(nextWeekNum),
-      urgentRed,
       wipPriority,
       wipDeferred,
       wipExceeded: urgentRed.length > wipLimit,
       dueReview,
-      allQueue: [...urgentRed, ...dueReview],
       redCount: urgentRed.length,
       dueCount: dueReview.length,
       totalCount: urgentRed.length + dueReview.length,
@@ -1299,44 +1249,6 @@ export function setKaoyanPaperMarksInState(stateData, paperMarks, nowIso = local
     state: {
       ...norm,
       current_week: { ...norm.current_week, paper_marks: nextMarks },
-      updated_at: nowIso,
-    },
-  };
-}
-
-export function applyKaoyanPointOutcomeInState(stateData, pointId, outcome, nowIso = localIsoNow()) {
-  const norm = normalizeKaoyanState(stateData);
-  if (!norm) return { changed: false, state: null };
-  const status = outcome?.status;
-  if (!VALID_POINT_STATUS_KEYS.has(status)) return { changed: false, state: norm };
-  const meta = KAOYAN_POINT_STATUSES[status];
-  const testedWeek = parseWeekNumber(outcome?.tested_week ?? norm.current_week.week_num, norm.current_week.week_num);
-  const nextDueWeek = status === "untested" ? null : testedWeek + meta.intervalWeeks;
-
-  let found = false;
-  const nextSyllabus = norm.syllabus.map(ch => ({
-    ...ch,
-    points: ch.points.map(pt => {
-      if (pt.id !== pointId) return pt;
-      found = true;
-      return {
-        ...pt,
-        status,
-        leitner_box: meta.box,
-        last_tested_week: status === "untested" ? null : testedWeek,
-        next_due_week: nextDueWeek,
-        last_error: typeof outcome?.last_error === "string" ? outcome.last_error.trim() : pt.last_error,
-        paper_ref: typeof outcome?.paper_ref === "string" ? outcome.paper_ref.trim() : pt.paper_ref,
-      };
-    }),
-  }));
-
-  if (!found) return { changed: false, state: norm };
-  return {
-    changed: true,
-    state: {
-      ...norm,
-      syllabus: nextSyllabus,
       updated_at: nowIso,
     },
   };

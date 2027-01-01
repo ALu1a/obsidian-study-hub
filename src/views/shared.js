@@ -1,4 +1,9 @@
 import { on as _on, setKey as _setKey } from "../domPatch.js";
+import {
+  isNonNegFiniteHours as _isNonNegFiniteHours,
+  getOppDefaultWeeklyHoursUpper as _getOppDefaultWeeklyHoursUpper,
+  getOppEffectiveWeeklyHours as _getOppEffectiveWeeklyHours,
+} from "../core.js";
 
 export const on = _on;
 export const setKey = _setKey;
@@ -40,27 +45,9 @@ export function round1(n) {
   return Math.round(n * 10) / 10;
 }
 
-export function getOppDefaultWeeklyHoursUpper(opp) {
-  if (Array.isArray(opp?.weekly_hours)) {
-    const hi = typeof opp.weekly_hours[1] === "number" ? opp.weekly_hours[1] : opp.weekly_hours[0];
-    if (typeof hi === "number" && Number.isFinite(hi) && hi >= 0) return hi;
-  } else if (typeof opp?.weekly_hours === "number" && Number.isFinite(opp.weekly_hours) && opp.weekly_hours >= 0) {
-    return opp.weekly_hours;
-  }
-  return 0;
-}
-
-export function getOppEffectiveWeeklyHours(opp) {
-  const custom = opp?.user?.custom_weekly_hours;
-  if (typeof custom === "number" && Number.isFinite(custom) && custom >= 0) {
-    return custom;
-  }
-  return getOppDefaultWeeklyHoursUpper(opp);
-}
-
-export function isNonNegFiniteHours(v) {
-  return typeof v === "number" && Number.isFinite(v) && v >= 0;
-}
+export const isNonNegFiniteHours = _isNonNegFiniteHours;
+export const getOppDefaultWeeklyHoursUpper = _getOppDefaultWeeklyHoursUpper;
+export const getOppEffectiveWeeklyHours = _getOppEffectiveWeeklyHours;
 
 export function formatOppWeeklyHours(opp, { fallback = "工时待核" } = {}) {
   const custom = opp?.user?.custom_weekly_hours;
