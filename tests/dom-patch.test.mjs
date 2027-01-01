@@ -218,16 +218,23 @@ test("P2 domPatch: protects focused INPUT value (IME/typing safety) while syncin
   }
 });
 
-test("P2 domPatch: updateTabIndicator drives transform only, and reduced-motion bypasses FLIP/ViewTransition", () => {
+test("P2 domPatch: updateTabIndicator sets exact width + translateX without scaleX distortion, and reduced-motion bypasses FLIP/ViewTransition", () => {
   const nav = new MiniNode("nav");
+  const navClasses = new Set();
+  nav.classList = {
+    add: (name) => navClasses.add(name),
+    contains: (name) => navClasses.has(name),
+  };
   const indicator = new MiniNode("span");
   const activeTab = new MiniNode("button");
   activeTab.offsetLeft = 120;
   activeTab.offsetWidth = 64;
 
   updateTabIndicator(nav, indicator, activeTab);
-  assert.equal(indicator.style.transform, "translateX(120px) scaleX(64)");
+  assert.equal(indicator.style.transform, "translateX(120px)");
+  assert.equal(indicator.style.width, "64px");
   assert.equal(indicator.style.opacity, "1");
+  assert.equal(navClasses.has("sh-has-indicator"), true);
 
   const prevWin = globalThis.window;
   const prevDoc = globalThis.document;

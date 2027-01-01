@@ -325,15 +325,17 @@ export function flipMove(containerEl, selector, mutateFn, { duration = 180 } = {
 }
 
 /**
- * 持久化顶栏青绿底线滑动指示器（仅驱动 transform，零布局重排）
+ * 持久化顶栏青绿底线滑动指示器（按像素宽 + translateX 定位，避免高 DPI 下 scaleX 放大 1px 取整误差与圆角拉伸）
  */
 export function updateTabIndicator(navEl, indicatorEl, activeTabEl) {
   if (!navEl || !indicatorEl || !activeTabEl) return;
   const left = activeTabEl.offsetLeft;
   const width = activeTabEl.offsetWidth;
   if (!Number.isFinite(left) || !Number.isFinite(width) || width <= 0) return;
+  navEl.classList?.add("sh-has-indicator");
   indicatorEl.style.opacity = "1";
-  indicatorEl.style.transform = `translateX(${left}px) scaleX(${width})`;
+  indicatorEl.style.width = `${width}px`;
+  indicatorEl.style.transform = `translateX(${left}px)`;
 }
 
 /**

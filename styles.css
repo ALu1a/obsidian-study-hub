@@ -406,15 +406,15 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
   position: absolute;
   left: 0;
   bottom: 0;
-  width: 1px;
+  width: 0;
   height: 2px;
   border-radius: 2px 2px 0 0;
   background: var(--sh-accent);
-  transform-origin: left center;
   opacity: 0;
   pointer-events: none;
   transition:
     transform var(--sh-dur-slow) var(--sh-ease-out),
+    width var(--sh-dur-slow) var(--sh-ease-out),
     opacity var(--sh-dur-fast) var(--sh-ease-out);
 }
 
@@ -461,6 +461,11 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
   color: var(--sh-ink-1);
   border-bottom-color: var(--sh-accent);
   font-weight: 600;
+}
+
+.markdown-rendered .sh-root .sh-tabs.sh-has-indicator button.sh-tab.is-active,
+.sh-root .sh-tabs.sh-has-indicator button.sh-tab.is-active {
+  border-bottom-color: transparent;
 }
 
 .sh-tab-count {
