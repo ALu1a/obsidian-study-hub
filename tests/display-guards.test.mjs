@@ -222,7 +222,7 @@ test("Issue #16: CommandCenter KPI distinguishes all-unscheduled vs all-finished
     ],
   });
   const c1 = createMockElement("div");
-  renderCommandCenter(c1, unscheduledStore, { calLayout: "agenda" }, noopCallbacks);
+  renderCommandCenter(c1, unscheduledStore, { calLayout: "compact" }, noopCallbacks);
   const kpi1 = c1.querySelectorAll(".sh-kpi")[0];
   assert.match(kpi1.innerHTML, /暂无已排考期/);
   assert.match(kpi1.innerHTML, /当前课程均未设置考期/);
@@ -230,7 +230,7 @@ test("Issue #16: CommandCenter KPI distinguishes all-unscheduled vs all-finished
 
   const emptyStore = makeStore({ courses: [] });
   const cEmpty = createMockElement("div");
-  renderCommandCenter(cEmpty, emptyStore, { calLayout: "agenda" }, noopCallbacks);
+  renderCommandCenter(cEmpty, emptyStore, { calLayout: "compact" }, noopCallbacks);
   const kpiEmpty = cEmpty.querySelectorAll(".sh-kpi")[0];
   assert.match(kpiEmpty.innerHTML, /暂无已排考期/);
   assert.doesNotMatch(kpiEmpty.innerHTML, /本季已考完/);
@@ -241,7 +241,7 @@ test("Issue #16: CommandCenter KPI distinguishes all-unscheduled vs all-finished
     ],
   });
   const c2 = createMockElement("div");
-  renderCommandCenter(c2, finishedStore, { calLayout: "agenda" }, noopCallbacks);
+  renderCommandCenter(c2, finishedStore, { calLayout: "compact" }, noopCallbacks);
   const kpi2 = c2.querySelectorAll(".sh-kpi")[0];
   assert.match(kpi2.innerHTML, /本季已考完/);
   assert.match(kpi2.innerHTML, /可前往复习室封存课程/);
@@ -304,7 +304,7 @@ test("Issue #17: renderAgendaTimeline guards against non-date strings without re
   });
 
   const container = createMockElement("div");
-  renderCommandCenter(container, store, { calLayout: "agenda", calMode: "all" }, noopCallbacks);
+  renderCommandCenter(container, store, { calLayout: "compact", calMode: "all" }, noopCallbacks);
 
   const agenda = container.querySelector(".sh-agenda");
   assert.ok(agenda, "expected agenda container");

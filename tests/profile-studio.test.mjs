@@ -158,18 +158,24 @@ function findTagBlocks(root) {
   return root.querySelectorAll(".sh-tag-block");
 }
 
+function setupProposal({ readFailedPaths, approve, dismiss } = {}) {
+  clearNotices();
+  const store = createMockStore({}, { readFailedPaths });
+  if (approve) store.approveProposal = approve;
+  if (dismiss) store.dismissProposal = dismiss;
+  const container = new FakeElement("div");
+  renderProfileStudio(container, store, { shellWidth: 1280 });
+  const propBtns = container.querySelector(".sh-proposal").querySelectorAll("button");
+  return { store, container, propBtns };
+}
+
 test("Issue #7: proposal approve/dismiss handle false, reject, readFailedPaths, and success", async () => {
   const unhandled = [];
   const onUnhandled = (err) => unhandled.push(err);
   process.on("unhandledRejection", onUnhandled);
   try {
     // 1) approveProposal returns false
-    clearNotices();
-    let store = createMockStore();
-    store.approveProposal = async () => false;
-    let container = new FakeElement("div");
-    renderProfileStudio(container, store, { shellWidth: 1280 });
-    let propBtns = container.querySelector(".sh-proposal").querySelectorAll("button");
+    let { propBtns } = setupProposal({ approve: async () => false });
     await propBtns[0].trigger("click");
     assert.equal(propBtns[0].disabled, false);
     assert.equal(propBtns[1].disabled, false);
@@ -177,12 +183,7 @@ test("Issue #7: proposal approve/dismiss handle false, reject, readFailedPaths, 
     assert.equal(notices.some(n => n.message.includes("失败")), true);
 
     // 2) approveProposal rejects
-    clearNotices();
-    store = createMockStore();
-    store.approveProposal = async () => { throw new Error("disk error"); };
-    container = new FakeElement("div");
-    renderProfileStudio(container, store, { shellWidth: 1280 });
-    propBtns = container.querySelector(".sh-proposal").querySelectorAll("button");
+    ({ propBtns } = setupProposal({ approve: async () => { throw new Error("disk error"); } }));
     await propBtns[0].trigger("click");
     assert.equal(propBtns[0].disabled, false);
     assert.equal(propBtns[1].disabled, false);
@@ -190,52 +191,35 @@ test("Issue #7: proposal approve/dismiss handle false, reject, readFailedPaths, 
     assert.equal(notices.some(n => n.message.includes("失败")), true);
 
     // 3) approveProposal returns true
-    clearNotices();
-    store = createMockStore();
-    container = new FakeElement("div");
-    renderProfileStudio(container, store, { shellWidth: 1280 });
-    propBtns = container.querySelector(".sh-proposal").querySelectorAll("button");
+    ({ propBtns } = setupProposal());
     await propBtns[0].trigger("click");
     assert.equal(notices.some(n => n.message === "已批准提案，将于下次日报运行写入主画像"), true);
 
     // 4) dismissProposal returns false (no readFailedPaths)
-    clearNotices();
-    store = createMockStore();
-    store.dismissProposal = async () => false;
-    container = new FakeElement("div");
-    renderProfileStudio(container, store, { shellWidth: 1280 });
-    propBtns = container.querySelector(".sh-proposal").querySelectorAll("button");
+    ({ propBtns } = setupProposal({ dismiss: async () => false }));
     await propBtns[1].trigger("click");
     assert.equal(propBtns[0].disabled, false);
     assert.equal(propBtns[1].disabled, false);
     assert.equal(notices.some(n => n.message.includes("失败")), true);
 
     // 5) dismissProposal returns false when preferences.json already in readFailedPaths -> no duplicate notice
-    clearNotices();
-    store = createMockStore({}, { readFailedPaths: { "日报/data/preferences.json": "bad json" } });
-    store.dismissProposal = async () => false;
-    container = new FakeElement("div");
-    renderProfileStudio(container, store, { shellWidth: 1280 });
-    propBtns = container.querySelector(".sh-proposal").querySelectorAll("button");
+    ({ propBtns } = setupProposal({
+      readFailedPaths: { "日报/data/preferences.json": "bad json" },
+      dismiss: async () => false,
+    }));
     await propBtns[1].trigger("click");
     assert.equal(notices.length, 0);
 
     // 6) dismissProposal rejects (even if readFailedPaths set, threw still notifies)
-    clearNotices();
-    store = createMockStore({}, { readFailedPaths: { "日报/data/preferences.json": "bad json" } });
-    store.dismissProposal = async () => { throw new Error("write boom"); };
-    container = new FakeElement("div");
-    renderProfileStudio(container, store, { shellWidth: 1280 });
-    propBtns = container.querySelector(".sh-proposal").querySelectorAll("button");
+    ({ propBtns } = setupProposal({
+      readFailedPaths: { "日报/data/preferences.json": "bad json" },
+      dismiss: async () => { throw new Error("write boom"); },
+    }));
     await propBtns[1].trigger("click");
     assert.equal(notices.some(n => n.message.includes("失败")), true);
 
     // 7) dismissProposal returns true
-    clearNotices();
-    store = createMockStore();
-    container = new FakeElement("div");
-    renderProfileStudio(container, store, { shellWidth: 1280 });
-    propBtns = container.querySelector(".sh-proposal").querySelectorAll("button");
+    ({ propBtns } = setupProposal());
     await propBtns[1].trigger("click");
     assert.equal(notices.length, 0);
 

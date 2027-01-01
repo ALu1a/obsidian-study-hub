@@ -144,13 +144,7 @@ function createQuestions(ids) {
   }));
 }
 
-function createQuizHarness({ ids, initialStates, index, filter = "wrong", markQuestionState }) {
-  const questions = createQuestions(ids);
-  const progressQuestions = {};
-  for (const [id, state] of Object.entries(initialStates)) {
-    progressQuestions[id] = { state, attempts: 1 };
-  }
-
+function makeQuizStore({ questions = {}, markQuestionState = async () => true } = {}) {
   const store = {
     app: {},
     questionCache: new Map(),
@@ -160,7 +154,7 @@ function createQuizHarness({ ids, initialStates, index, filter = "wrong", markQu
       courses: [],
       mockTimer: { active: false },
       studyProgress: {
-        questions: progressQuestions,
+        questions,
         mockRuns: [],
       },
     },
@@ -168,8 +162,11 @@ function createQuizHarness({ ids, initialStates, index, filter = "wrong", markQu
       return markQuestionState(id, st, opts, store);
     },
   };
+  return store;
+}
 
-  const uiState = {
+function makeQuizUiState({ questions, filter = "all", index = 0, revealed = true }) {
+  return {
     quiz: {
       active: true,
       course: "测试课程",
@@ -180,10 +177,21 @@ function createQuizHarness({ ids, initialStates, index, filter = "wrong", markQu
       section: "全部",
       shuffledOrder: null,
       index,
-      revealed: true,
+      revealed,
       ratingPending: false,
     },
   };
+}
+
+function createQuizHarness({ ids, initialStates, index, filter = "wrong", markQuestionState }) {
+  const questions = createQuestions(ids);
+  const progressQuestions = {};
+  for (const [id, state] of Object.entries(initialStates)) {
+    progressQuestions[id] = { state, attempts: 1 };
+  }
+
+  const store = makeQuizStore({ questions: progressQuestions, markQuestionState });
+  const uiState = makeQuizUiState({ questions, filter, index, revealed: true });
 
   let rerenderCount = 0;
   const callbacks = {
@@ -589,33 +597,8 @@ test("ReviewDeck #9: rapid double-click does not record duplicate mock runs", as
 function renderQuizMetaHtml(stateValue, { hasEntry = true } = {}) {
   const questions = createQuestions(["Q1"]);
   const progressQuestions = hasEntry ? { Q1: { state: stateValue, attempts: 1 } } : {};
-  const store = {
-    app: {},
-    questionCache: new Map(),
-    state: {
-      today: "2026-12-30",
-      clozeMode: false,
-      courses: [],
-      mockTimer: { active: false },
-      studyProgress: { questions: progressQuestions, mockRuns: [] },
-    },
-    markQuestionState: async () => true,
-  };
-  const uiState = {
-    quiz: {
-      active: true,
-      course: "测试课程",
-      displayName: "测试课程",
-      sourcePath: "复习/测试课程/questions/刷题总汇.md",
-      allQuestions: questions,
-      filter: "all",
-      section: "全部",
-      shuffledOrder: null,
-      index: 0,
-      revealed: false,
-      ratingPending: false,
-    },
-  };
+  const store = makeQuizStore({ questions: progressQuestions });
+  const uiState = makeQuizUiState({ questions, revealed: false });
   const container = new FakeElement("div");
   renderReviewDeck(
     container,
@@ -690,33 +673,8 @@ async function flushAsyncRejections() {
 
 function createMarkdownRenderHarness(renderFn, { revealed = true } = {}) {
   const questions = createQuestions(["Q1"]);
-  const store = {
-    app: {},
-    questionCache: new Map(),
-    state: {
-      today: "2026-12-30",
-      clozeMode: false,
-      courses: [],
-      mockTimer: { active: false },
-      studyProgress: { questions: {}, mockRuns: [] },
-    },
-    markQuestionState: async () => true,
-  };
-  const uiState = {
-    quiz: {
-      active: true,
-      course: "测试课程",
-      displayName: "测试课程",
-      sourcePath: "复习/测试课程/questions/刷题总汇.md",
-      allQuestions: questions,
-      filter: "all",
-      section: "全部",
-      shuffledOrder: null,
-      index: 0,
-      revealed,
-      ratingPending: false,
-    },
-  };
+  const store = makeQuizStore();
+  const uiState = makeQuizUiState({ questions, revealed });
   const customObsidianApi = {
     Component: obsidianApi.Component,
     MarkdownRenderer: { render: renderFn },
