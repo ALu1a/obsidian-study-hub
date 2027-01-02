@@ -30,8 +30,10 @@ class FakeElement {
     this.className = "";
     this.classList = new FakeClassList(this);
     this.children = [];
-    this.attributes = new Map();
+    this._attrs = new Map();
     this.listeners = new Map();
+    this.parentNode = null;
+    this.nodeType = 1;
     this.style = {};
     this.validity = { badInput: false };
     this._innerHTML = "";
@@ -67,9 +69,42 @@ class FakeElement {
     this.children = [];
     this._innerHTML = "";
   }
+  get attributes() {
+    return Array.from(this._attrs, ([name, value]) => ({ name, value }));
+  }
+  get childNodes() {
+    return this.children;
+  }
+  get firstElementChild() {
+    return this.children[0] || null;
+  }
+  get nextElementSibling() {
+    if (!this.parentNode) return null;
+    const i = this.parentNode.children.indexOf(this);
+    return i >= 0 ? (this.parentNode.children[i + 1] || null) : null;
+  }
   appendChild(child) {
+    if (child.parentNode) child.remove();
+    child.parentNode = this;
     this.children.push(child);
     return child;
+  }
+  insertBefore(child, ref) {
+    if (child.parentNode) child.remove();
+    child.parentNode = this;
+    const idx = ref ? this.children.indexOf(ref) : -1;
+    if (idx >= 0) this.children.splice(idx, 0, child);
+    else this.children.push(child);
+    return child;
+  }
+  remove() {
+    if (!this.parentNode) return;
+    const i = this.parentNode.children.indexOf(this);
+    if (i >= 0) this.parentNode.children.splice(i, 1);
+    this.parentNode = null;
+  }
+  isEqualNode() {
+    return false;
   }
   empty() {
     this.children = [];
@@ -77,10 +112,16 @@ class FakeElement {
     this._textContent = "";
   }
   setAttribute(k, v) {
-    this.attributes.set(k, String(v));
+    this._attrs.set(k, String(v));
   }
   getAttribute(k) {
-    return this.attributes.get(k) ?? null;
+    return this._attrs.get(k) ?? null;
+  }
+  hasAttribute(k) {
+    return this._attrs.has(k);
+  }
+  removeAttribute(k) {
+    this._attrs.delete(k);
   }
   addEventListener(type, fn) {
     if (!this.listeners.has(type)) this.listeners.set(type, []);
@@ -89,7 +130,7 @@ class FakeElement {
   async dispatch(type, event = {}) {
     const fns = this.listeners.get(type) || [];
     for (const fn of fns) {
-      await fn({ preventDefault() {}, target: this, ...event });
+      await fn({ preventDefault() {}, target: this, currentTarget: this, ...event });
     }
   }
   findAll(pred, out = []) {
@@ -111,6 +152,7 @@ globalThis.document = {
 };
 
 const { computeActiveWeeklyHours } = await import("../src/core.js");
+const { patchChildren } = await import("../src/domPatch.js");
 const { formatOppWeeklyHours, runOpportunityAction } = await import("../src/views/shared.js");
 const { renderCommandCenter } = await import("../src/views/CommandCenter.js");
 const { renderOpportunityExplorer } = await import("../src/views/OpportunityExplorer.js");
@@ -526,4 +568,139 @@ test("#19 OpportunityExplorer preserves expConfirmAdoptId/expDismissId on failur
   await chipOk.dispatch("click");
   assert.equal(uiState.expDismissId, null);
   assert.equal(container.find(n => n.classList.contains("sh-reason-chips")), null);
+});
+
+test("#59 OpportunityExplorer report and archive links stay bound to the right path after prepended morph", async () => {
+  const opened = [];
+  const store = makeStore([]);
+  store.openFile = (p) => opened.push(p);
+  store.state.reports = [
+    { name: "速报-1229", path: "reports/1229.md", qualified: 1, conditional: 0 },
+  ];
+  store.state.archivedReports = [
+    { name: "归档-1201", path: "reports/arch/1201.md" },
+  ];
+
+  const uiState = { expStatus: "inbox", expRepOpen: false };
+  const liveContainer = new FakeElement("div");
+  const renderOnce = () => {
+    const stage = new FakeElement("div");
+    renderOpportunityExplorer(stage, store, uiState, { switchTab() {}, rerender() {} });
+    patchChildren(liveContainer, stage.children);
+  };
+
+  renderOnce();
+  const origRepSec = liveContainer.find(n => n.getAttribute("data-key") === "exp-rep-sec");
+  const orig1229Btn = liveContainer.find(n => n.getAttribute("data-key") === "rep-btn-reports/1229.md");
+  const orig1201Btn = liveContainer.find(n => n.getAttribute("data-key") === "rep-arch-reports/arch/1201.md");
+  assert.ok(origRepSec);
+  assert.ok(orig1229Btn);
+  assert.ok(orig1201Btn);
+
+  // 将新一期速报与新归档插到 index 0 后执行 morph
+  store.state.reports = [
+    { name: "速报-1230", path: "reports/1230.md", qualified: 2, conditional: 1 },
+    { name: "速报-1229", path: "reports/1229.md", qualified: 1, conditional: 0 },
+  ];
+  store.state.archivedReports = [
+    { name: "归档-1202", path: "reports/arch/1202.md" },
+    { name: "归档-1201", path: "reports/arch/1201.md" },
+  ];
+  renderOnce();
+
+  const morphedRepSec = liveContainer.find(n => n.getAttribute("data-key") === "exp-rep-sec");
+  const morphed1229Btn = liveContainer.find(n => n.getAttribute("data-key") === "rep-btn-reports/1229.md");
+  const morphed1201Btn = liveContainer.find(n => n.getAttribute("data-key") === "rep-arch-reports/arch/1201.md");
+  assert.equal(morphedRepSec, origRepSec, "details section should be reused by key");
+  assert.equal(morphed1229Btn, orig1229Btn, "existing report button should be reused by key");
+  assert.equal(morphed1201Btn, orig1201Btn, "existing archive button should be reused by key");
+
+  morphedRepSec.open = true;
+  await morphedRepSec.dispatch("toggle", { currentTarget: morphedRepSec });
+  assert.equal(uiState.expRepOpen, true);
+
+  const repBtns = liveContainer.findAll(n => (n.getAttribute("data-key") || "").startsWith("rep-btn-"));
+  const archBtns = liveContainer.findAll(n => (n.getAttribute("data-key") || "").startsWith("rep-arch-"));
+  for (const btn of repBtns) await btn.dispatch("click");
+  for (const btn of archBtns) await btn.dispatch("click");
+
+  assert.deepEqual(opened, [
+    "reports/1230.md",
+    "reports/1229.md",
+    "reports/arch/1202.md",
+    "reports/arch/1201.md",
+  ]);
+});
+
+test("#63 CommandCenter exits custom hours editing mode on saveHours (number/empty) and resetWhBtn success after emit()", async () => {
+  const calls = [];
+  const opp = makeOpp("h1", { status: "active", weekly_hours: [2, 3], user: { custom_weekly_hours: 4 } });
+  let shouldSucceed = true;
+  const store = makeStore([opp], {
+    actImpl: async (id, action, extra, s) => {
+      calls.push({ id, action, extra });
+      if (!shouldSucceed) return false;
+      // 模拟 emit() 在 return true 之前同步触发
+      s.emit();
+      return true;
+    },
+  });
+
+  const uiState = { calLayout: "compact", editingHoursOppId: "h1" };
+  let rerenderCount = 0;
+  const container = new FakeElement("div");
+  const rerender = () => {
+    rerenderCount += 1;
+    container.empty();
+    renderCommandCenter(container, store, uiState, { switchTab() {}, rerender });
+  };
+  store.subscribe(rerender);
+  rerender();
+
+  // 1. 失败时保留编辑态
+  shouldSucceed = false;
+  let whIn = container.find(n => n.classList.contains("sh-input-hours"));
+  let saveBtn = container.find(n => n.tagName === "BUTTON" && n.textContent.includes("保存工时"));
+  assert.ok(whIn && saveBtn);
+  whIn.value = "2.5";
+  await saveBtn.dispatch("click");
+  assert.equal(uiState.editingHoursOppId, "h1");
+  assert.ok(container.find(n => n.classList.contains("sh-input-hours")));
+
+  // 2. 数字保存成功（emit 先于 return true）后退出编辑态并触发 rerender
+  shouldSucceed = true;
+  const beforeNumRerender = rerenderCount;
+  whIn = container.find(n => n.classList.contains("sh-input-hours"));
+  saveBtn = container.find(n => n.tagName === "BUTTON" && n.textContent.includes("保存工时"));
+  whIn.value = "2.5";
+  await saveBtn.dispatch("click");
+  assert.equal(uiState.editingHoursOppId, null);
+  assert.ok(rerenderCount > beforeNumRerender);
+  assert.equal(container.find(n => n.classList.contains("sh-input-hours")), null);
+  assert.deepEqual(calls[calls.length - 1], { id: "h1", action: "update-meta", extra: { custom_weekly_hours: 2.5 } });
+
+  // 3. 空值清空保存成功后退出编辑态并触发 rerender
+  uiState.editingHoursOppId = "h1";
+  rerender();
+  const beforeEmptyRerender = rerenderCount;
+  whIn = container.find(n => n.classList.contains("sh-input-hours"));
+  saveBtn = container.find(n => n.tagName === "BUTTON" && n.textContent.includes("保存工时"));
+  whIn.value = "   ";
+  await saveBtn.dispatch("click");
+  assert.equal(uiState.editingHoursOppId, null);
+  assert.ok(rerenderCount > beforeEmptyRerender);
+  assert.equal(container.find(n => n.classList.contains("sh-input-hours")), null);
+  assert.deepEqual(calls[calls.length - 1], { id: "h1", action: "update-meta", extra: { custom_weekly_hours: null } });
+
+  // 4. resetWhBtn 恢复默认成功后退出编辑态并触发 rerender
+  uiState.editingHoursOppId = "h1";
+  rerender();
+  const beforeResetRerender = rerenderCount;
+  const resetBtn = container.find(n => n.tagName === "BUTTON" && n.textContent.includes("恢复默认"));
+  assert.ok(resetBtn);
+  await resetBtn.dispatch("click");
+  assert.equal(uiState.editingHoursOppId, null);
+  assert.ok(rerenderCount > beforeResetRerender);
+  assert.equal(container.find(n => n.classList.contains("sh-input-hours")), null);
+  assert.deepEqual(calls[calls.length - 1], { id: "h1", action: "update-meta", extra: { custom_weekly_hours: null } });
 });

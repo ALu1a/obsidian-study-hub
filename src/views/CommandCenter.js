@@ -74,7 +74,10 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
   const hasScheduledExam = state.courses.some(c => Boolean(c.examDate));
   const examLeft = nextExam ? diffDays(nextExam.examDate, today) : null;
   const todoHws = state.homeworks.todo.filter(h => !h.completed);
-  const urgentHws = todoHws.filter(h => h.due && diffDays(h.due, today) <= 3);
+  const urgentHws = todoHws.filter(h => {
+    const left = diffDays(h.due, today);
+    return left !== null && left <= 3;
+  });
   const usedHours = store.getActiveWeeklyHours();
   const capHours = Number(state.preferences?.weekly_hours_cap || 6);
   const remainHours = Math.max(0, round1(capHours - usedHours));
@@ -755,7 +758,10 @@ function renderActiveOppRow(opp, store, uiState, callbacks) {
         await runOpportunityAction(store, opp.id, "update-meta", { custom_weekly_hours: null }, {
           onSuccess: () => {
             err.style.display = "none";
-            uiState.editingHoursOppId = null;
+            if (uiState.editingHoursOppId === opp.id) {
+              uiState.editingHoursOppId = null;
+              callbacks.rerender();
+            }
           },
           onFailure: ({ failMessage }) => {
             err.textContent = failMessage;
@@ -774,7 +780,10 @@ function renderActiveOppRow(opp, store, uiState, callbacks) {
       await runOpportunityAction(store, opp.id, "update-meta", { custom_weekly_hours: round1(num) }, {
         onSuccess: () => {
           err.style.display = "none";
-          uiState.editingHoursOppId = null;
+          if (uiState.editingHoursOppId === opp.id) {
+            uiState.editingHoursOppId = null;
+            callbacks.rerender();
+          }
         },
         onFailure: ({ failMessage }) => {
           err.textContent = failMessage;
@@ -803,7 +812,10 @@ function renderActiveOppRow(opp, store, uiState, callbacks) {
         await runOpportunityAction(store, opp.id, "update-meta", { custom_weekly_hours: null }, {
           onSuccess: () => {
             err.style.display = "none";
-            uiState.editingHoursOppId = null;
+            if (uiState.editingHoursOppId === opp.id) {
+              uiState.editingHoursOppId = null;
+              callbacks.rerender();
+            }
           },
           onFailure: ({ failMessage }) => {
             err.textContent = failMessage;
