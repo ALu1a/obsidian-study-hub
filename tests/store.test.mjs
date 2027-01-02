@@ -1136,3 +1136,152 @@ test("refresh() settles to a no-op when optional vault files are absent", async 
   assert.equal(store.state.studyProgress, emptyProgress);
   assert.equal(store.state.opportunities, emptyOpps);
 });
+
+test("repeated failing refresh keeps read-error identity and emits only when the error changes or clears", async (t) => {
+  clearNotices();
+  const oppPath = "日报/data/opportunities.json";
+  const mock = createMockObsidianApp({
+    "作业/00-作业索引.md": VALID_HW_INDEX,
+    [oppPath]: "{bad",
+  });
+  const store = new StudyHubStore(mock.app);
+  t.after(() => store.dispose());
+
+  let emits = 0;
+  store.subscribe(() => { emits++; });
+
+  await store.refresh();
+  assert.equal(emits, 1);
+  const firstError = store.state.readFailedPaths[oppPath];
+  assert.ok(typeof firstError === "string" && firstError.length > 0);
+  const failedRef = store.state.readFailedPaths;
+  const noticesAfterFirst = notices.length;
+
+  await store.refresh();
+  assert.equal(emits, 1, "same read error must not re-emit");
+  assert.equal(store.state.readFailedPaths, failedRef, "read-error state identity must stay stable");
+  assert.equal(notices.length, noticesAfterFirst, "same read error must not re-notify");
+
+  // A different error message for the same path is a real state change and must emit once.
+  mock.files.set(oppPath, "null");
+  await store.refresh();
+  assert.equal(emits, 2, "changed read-error message must emit");
+  assert.equal(store.state.readFailedPaths[oppPath], "JSON 顶层必须为对象");
+  const secondRef = store.state.readFailedPaths;
+  await store.refresh();
+  assert.equal(emits, 2, "repeated identical error must settle to no-op");
+  assert.equal(store.state.readFailedPaths, secondRef);
+
+  // Repairing the file clears the error and publishes the recovered data.
+  mock.files.set(oppPath, JSON.stringify({
+    opportunities: [{ id: "opp-1", name: "机会一", status: "inbox" }],
+  }));
+  await store.refresh();
+  assert.equal(emits, 3, "cleared read error must emit");
+  assert.equal(store.state.readFailedPaths[oppPath], undefined);
+  assert.equal(store.state.opportunities.length, 1);
+  await store.refresh();
+  assert.equal(emits, 3, "healthy refresh after repair must settle to no-op");
+});
+
+test("refresh() overlapping a completed vault write is discarded instead of reverting state", async (t) => {
+  const mock = createMockObsidianApp({
+    "作业/00-作业索引.md": VALID_HW_INDEX,
+    "日报/data/opportunities.json": JSON.stringify({
+      opportunities: [{ id: "opp-1", name: "机会一", status: "inbox" }],
+    }),
+  });
+  const store = new StudyHubStore(mock.app);
+  t.after(() => store.dispose());
+  await store.refresh();
+
+  let emits = 0;
+  store.subscribe(() => { emits++; });
+
+  let releaseRead;
+  let markReadStarted;
+  const readStarted = new Promise((resolve) => { markReadStarted = resolve; });
+  let gateOnce = true;
+  mock.hooks.onRead = async (p, raw) => {
+    if (p === "日报/data/opportunities.json" && gateOnce) {
+      gateOnce = false;
+      markReadStarted();
+      await new Promise((resolve) => { releaseRead = resolve; });
+    }
+    return raw;
+  };
+
+  const pending = store.refresh();
+  await readStarted;
+
+  // A user action (write + local state commit) completes while the refresh read is pending.
+  const added = await store.addHomework({ course: "离散数学", title: "并发新增任务", due: "2027-01-10" });
+  assert.equal(added, true);
+  assert.equal(store.state.homeworks.todo.length, 3);
+  assert.equal(emits, 1, "addHomework publishes its own state change");
+
+  releaseRead();
+  const committed = await pending;
+  assert.equal(committed, false, "refresh overlapping a completed vault write must be discarded");
+  assert.equal(store.state.homeworks.todo.length, 3, "discarded refresh must not revert the write");
+  assert.ok(store.state.homeworks.todo.some(h => h.title === "并发新增任务"));
+  assert.equal(emits, 1, "discarded refresh must not emit a stale or duplicate state");
+
+  const ok = await store.refresh();
+  assert.equal(ok, true);
+  assert.equal(store.state.homeworks.todo.length, 3);
+  assert.equal(emits, 1, "follow-up refresh observes the written state and stays a no-op");
+});
+
+test("question-bank content edit with identical counts emits and refreshes questionCache", async (t) => {
+  const bankPath = "复习/课程乙/questions/课程乙_刷题总汇.md";
+  const mock = createMockObsidianApp(
+    {
+      "作业/00-作业索引.md": VALID_HW_INDEX,
+      "复习/课程乙/00_课程档案.md": "# 档案",
+      [bankPath]: [
+        "## 一、名词解释",
+        "",
+        "**1. 🔥 必考** 旧题干",
+        "> [!success]- 点击查看答案",
+        "> 旧答案。",
+      ].join("\n"),
+      "复习/data/study-progress.json": JSON.stringify({ schema_version: 1, questions: {}, mockRuns: [] }),
+    },
+    {
+      "复习/课程乙/00_课程档案.md": { course: "课程乙", exam_date: "2027-06-01" },
+    }
+  );
+  const store = new StudyHubStore(mock.app);
+  t.after(() => store.dispose());
+
+  let emits = 0;
+  store.subscribe(() => { emits++; });
+
+  await store.refresh();
+  assert.equal(emits, 1);
+  const courseBefore = store.state.courses.find(c => c.course === "课程乙");
+  assert.equal(courseBefore.qStats.total, 1);
+  assert.equal(store.questionCache.get(bankPath).questions[0].stem, "旧题干");
+
+  const handle = mock.app.vault.getAbstractFileByPath(bankPath);
+  await mock.app.vault.modify(handle, [
+    "## 一、名词解释",
+    "",
+    "**1. 🔥 必考** 新题干",
+    "> [!success]- 点击查看答案",
+    "> 新答案。",
+  ].join("\n"));
+
+  await store.refresh();
+  assert.equal(emits, 2, "same-count question content change must emit so an active quiz can sync");
+  assert.equal(store.questionCache.get(bankPath).questions[0].stem, "新题干");
+  const updated = await store.getQuestionsForCourse("课程乙", bankPath);
+  assert.equal(updated[0].stem, "新题干");
+  assert.equal(updated[0].answer, "新答案。");
+  const courseAfter = store.state.courses.find(c => c.course === "课程乙");
+  assert.deepEqual(courseAfter.qStats, courseBefore.qStats, "counts are unchanged; only content changed");
+
+  await store.refresh();
+  assert.equal(emits, 2, "refresh after the question cache sync must settle to no-op");
+});

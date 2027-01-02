@@ -166,11 +166,14 @@ export class StudyHubStore {
     this.mockCache = new Map();     // path -> { mtime, meta }
     this._writeQueues = new Map();  // path -> Promise
     this._writingPaths = new Map(); // path -> { count, lastWriteAt }
+    this._vaultWriteSeq = 0;        // bumped when a non-plugin-data write finishes
     this._refreshGen = 0;
     this._disposed = false;
     this._pendingExternalRefresh = false;
     this._pendingRefreshTimer = null;
     this._notifiedReadErrors = new Set();
+    this._questionCacheVersion = 0;      // bumped on every getQuestionsForCourse cache fill
+    this._committedQuestionVersion = 0;  // last version published by a committed refresh()
     this._jsonCache = new Map();       // path -> { raw, data }
     this._sourceSnapshots = new Map(); // source id -> { key, value }
     this._coursesSnapshot = null;      // { courses }
@@ -218,9 +221,11 @@ export class StudyHubStore {
   }
 
   _recordReadError(path, errMsg) {
+    const message = errMsg || "读取失败";
+    if (this.state.readFailedPaths[path] === message) return;
     this.state.readFailedPaths = {
       ...this.state.readFailedPaths,
-      [path]: errMsg || "读取失败",
+      [path]: message,
     };
     if (!this._notifiedReadErrors.has(path)) {
       this._notifiedReadErrors.add(path);
@@ -343,6 +348,7 @@ export class StudyHubStore {
       count: Math.max(0, prev.count - 1),
       lastWriteAt: Date.now(),
     });
+    if (path !== "__plugin_data__") this._vaultWriteSeq++;
     if (
       path !== "__plugin_data__" &&
       !this._disposed &&
@@ -525,6 +531,7 @@ export class StudyHubStore {
 
   async refresh() {
     const gen = ++this._refreshGen;
+    const writeSeq = this._vaultWriteSeq;
     const today = todayYMD();
     const prev = {
       loaded: this.state.loaded,
@@ -548,12 +555,20 @@ export class StudyHubStore {
       this._loadOpportunityData(false),
       this._loadKaoyanData(false),
     ]);
-    if (gen !== this._refreshGen) return false;
+    if (gen !== this._refreshGen || writeSeq !== this._vaultWriteSeq) return false;
+
+    const courseRes = await this._computeCourses({
+      homeworks: hwRes.homeworks,
+      studyProgress: spRes.studyProgress,
+      hwLoadError: hwRes.hwLoadError,
+    });
+    if (gen !== this._refreshGen || writeSeq !== this._vaultWriteSeq) return false;
 
     this._applyReadErrorChanges(hwRes);
     this._applyReadErrorChanges(spRes);
     this._applyReadErrorChanges(oppRes);
     this._applyReadErrorChanges(kyRes);
+    this._applyReadErrorChanges(courseRes);
 
     this.state.today = today;
     this.state.homeworks = hwRes.homeworks;
@@ -564,14 +579,11 @@ export class StudyHubStore {
     this.state.profileSnapshot = oppRes.profileSnapshot;
     this.state.insights = oppRes.insights;
     this.state.kaoyanState = kyRes.kaoyanState;
-
-    const courseRes = await this._computeCourses();
-    if (gen !== this._refreshGen) return false;
-
-    this._applyReadErrorChanges(courseRes);
     this.state.courses = courseRes.courses;
     this._loadReportsList();
     this.state.loaded = true;
+    const questionCacheChanged = this._questionCacheVersion !== this._committedQuestionVersion;
+    this._committedQuestionVersion = this._questionCacheVersion;
     // Unchanged sources reuse their previous snapshots, so reference equality means
     // no tracked state changed and mounted views need no re-render.
     const changed =
@@ -588,7 +600,8 @@ export class StudyHubStore {
       prev.courses !== this.state.courses ||
       prev.reports !== this.state.reports ||
       prev.archivedReports !== this.state.archivedReports ||
-      prev.readFailedPaths !== this.state.readFailedPaths;
+      prev.readFailedPaths !== this.state.readFailedPaths ||
+      questionCacheChanged;
     if (changed) this.emit();
     return true;
   }
@@ -763,13 +776,17 @@ export class StudyHubStore {
     this.state.archivedReports = archived;
   }
 
-  async _computeCourses() {
+  async _computeCourses({
+    homeworks = this.state.homeworks,
+    studyProgress = this.state.studyProgress,
+    hwLoadError = this.state.hwLoadError,
+  } = {}) {
     const files = this.app.vault.getMarkdownFiles();
     const courseFiles = files.filter(
       f => /^复习\/[^/]+\/00_课程档案\.md$/.test(f.path) && !f.path.startsWith("复习/归档/")
     );
-    const hwTodo = this.state.homeworks.todo || [];
-    const progressMap = this.state.studyProgress.questions || {};
+    const hwTodo = homeworks.todo || [];
+    const progressMap = studyProgress.questions || {};
 
     const courses = [];
     const cleared = [];
@@ -816,7 +833,7 @@ export class StudyHubStore {
       const pendingHwCount = hwTodo.filter(
         h => !h.completed && matchHomeworkCourse(h.course, { courseKey, displayName })
       ).length;
-      const canArchive = !this.state.hwLoadError && examPassed && pendingHwCount === 0;
+      const canArchive = !hwLoadError && examPassed && pendingHwCount === 0;
 
       courses.push({
         course: courseKey,
@@ -865,6 +882,7 @@ export class StudyHubStore {
     const md = await this.app.vault.cachedRead(f);
     const questions = parseQuestionBank(md, courseName);
     this.questionCache.set(path, { mtime, questions });
+    this._questionCacheVersion++;
     return questions;
   }
 
