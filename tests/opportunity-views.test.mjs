@@ -1,155 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createMockElement, installMockDom } from "./helpers/mock-dom.mjs";
 
-// 轻量 DOM 桩（仅覆盖 shared.js / CommandCenter.js / OpportunityExplorer.js 使用的最小接口）
-class FakeClassList {
-  constructor(el) {
-    this._el = el;
-  }
-  _set() {
-    return new Set(String(this._el.className || "").split(/\s+/).filter(Boolean));
-  }
-  contains(cls) {
-    return this._set().has(cls);
-  }
-  add(...clss) {
-    const s = this._set();
-    for (const c of clss) s.add(c);
-    this._el.className = [...s].join(" ");
-  }
-  remove(...clss) {
-    const s = this._set();
-    for (const c of clss) s.delete(c);
-    this._el.className = [...s].join(" ");
-  }
-}
-
-class FakeElement {
-  constructor(tagName) {
-    this.tagName = String(tagName || "div").toUpperCase();
-    this.className = "";
-    this.classList = new FakeClassList(this);
-    this.children = [];
-    this._attrs = new Map();
-    this.listeners = new Map();
-    this.parentNode = null;
-    this.nodeType = 1;
-    this.style = {};
-    this.validity = { badInput: false };
-    this._innerHTML = "";
-    this._textContent = "";
-    this.value = "";
-    this.checked = false;
-    this.disabled = false;
-    this.open = false;
-    this.type = "";
-    this.title = "";
-    this.placeholder = "";
-    this.href = "";
-    this.target = "";
-    this.rel = "";
-    this.min = "";
-    this.max = "";
-    this.step = "";
-  }
-  get innerHTML() {
-    return this._innerHTML;
-  }
-  set innerHTML(v) {
-    this._innerHTML = String(v ?? "");
-  }
-  get textContent() {
-    if (this._textContent) return this._textContent;
-    const childText = this.children.map(c => c.textContent).join(" ");
-    const htmlText = this._innerHTML.replace(/<[^>]+>/g, " ");
-    return `${htmlText} ${childText}`.replace(/\s+/g, " ").trim();
-  }
-  set textContent(v) {
-    this._textContent = String(v ?? "");
-    this.children = [];
-    this._innerHTML = "";
-  }
-  get attributes() {
-    return Array.from(this._attrs, ([name, value]) => ({ name, value }));
-  }
-  get childNodes() {
-    return this.children;
-  }
-  get firstElementChild() {
-    return this.children[0] || null;
-  }
-  get nextElementSibling() {
-    if (!this.parentNode) return null;
-    const i = this.parentNode.children.indexOf(this);
-    return i >= 0 ? (this.parentNode.children[i + 1] || null) : null;
-  }
-  appendChild(child) {
-    if (child.parentNode) child.remove();
-    child.parentNode = this;
-    this.children.push(child);
-    return child;
-  }
-  insertBefore(child, ref) {
-    if (child.parentNode) child.remove();
-    child.parentNode = this;
-    const idx = ref ? this.children.indexOf(ref) : -1;
-    if (idx >= 0) this.children.splice(idx, 0, child);
-    else this.children.push(child);
-    return child;
-  }
-  remove() {
-    if (!this.parentNode) return;
-    const i = this.parentNode.children.indexOf(this);
-    if (i >= 0) this.parentNode.children.splice(i, 1);
-    this.parentNode = null;
-  }
-  isEqualNode() {
-    return false;
-  }
-  empty() {
-    this.children = [];
-    this._innerHTML = "";
-    this._textContent = "";
-  }
-  setAttribute(k, v) {
-    this._attrs.set(k, String(v));
-  }
-  getAttribute(k) {
-    return this._attrs.get(k) ?? null;
-  }
-  hasAttribute(k) {
-    return this._attrs.has(k);
-  }
-  removeAttribute(k) {
-    this._attrs.delete(k);
-  }
-  addEventListener(type, fn) {
-    if (!this.listeners.has(type)) this.listeners.set(type, []);
-    this.listeners.get(type).push(fn);
-  }
-  async dispatch(type, event = {}) {
-    const fns = this.listeners.get(type) || [];
-    for (const fn of fns) {
-      await fn({ preventDefault() {}, target: this, currentTarget: this, ...event });
-    }
-  }
-  findAll(pred, out = []) {
-    if (pred(this)) out.push(this);
-    for (const c of this.children) c.findAll(pred, out);
-    return out;
-  }
-  find(pred) {
-    return this.findAll(pred)[0] || null;
-  }
-}
-
-globalThis.window = { innerWidth: 1280 };
-globalThis.document = {
-  body: new FakeElement("body"),
-  createElement(tag) {
-    return new FakeElement(tag);
-  },
-};
+installMockDom({ innerWidth: 1280 });
 
 const { computeActiveWeeklyHours } = await import("../src/core.js");
 const { patchChildren } = await import("../src/domPatch.js");
@@ -274,7 +127,7 @@ test("#18 CommandCenter triage and active cards format weekly_hours consistently
   ];
   const store = makeStore(opps, { cap: 20 });
   const uiState = {};
-  const container = new FakeElement("div");
+  const container = createMockElement("div");
   renderCommandCenter(container, store, uiState, { switchTab() {}, rerender() {}, startQuiz() {} });
 
   const allText = container.textContent;
@@ -287,11 +140,11 @@ test("#18 CommandCenter triage and active cards format weekly_hours consistently
   assert.equal(triageItems.length, 1);
   assert.ok(triageItems[0].textContent.includes("1.5h/周"));
 
-  const c2 = new FakeElement("div");
+  const c2 = createMockElement("div");
   renderCommandCenter(c2, store, { triageIdx: 1 }, { switchTab() {}, rerender() {}, startQuiz() {} });
   assert.ok(c2.find(n => n.classList.contains("sh-triage-item")).textContent.includes("2.5h/周"));
 
-  const c3 = new FakeElement("div");
+  const c3 = createMockElement("div");
   renderCommandCenter(c3, store, { triageIdx: 2 }, { switchTab() {}, rerender() {}, startQuiz() {} });
   assert.ok(c3.find(n => n.classList.contains("sh-triage-item")).textContent.includes("1.2h/周（自定）"));
 
@@ -308,7 +161,7 @@ test("#18 CommandCenter triage and active cards format weekly_hours consistently
   assert.ok(metaText(5).includes("0h/周（自定）"));
 
   // 展开 a5 的工时抽屉后，NaN custom_weekly_hours 的输入框不应填 "NaN"
-  const cEdit = new FakeElement("div");
+  const cEdit = createMockElement("div");
   renderCommandCenter(cEdit, store, { editingHoursOppId: "a5" }, { switchTab() {}, rerender() {}, startQuiz() {} });
   const a5Input = cEdit.find(n => n.classList.contains("sh-input-hours"));
   assert.ok(a5Input);
@@ -329,7 +182,7 @@ test("#18 OpportunityExplorer cards format weekly_hours consistently without und
     makeOpp("e10", { weekly_hours: [1, 3], user: { custom_weekly_hours: Infinity } }),
   ];
   const store = makeStore(opps, { cap: 20 });
-  const container = new FakeElement("div");
+  const container = createMockElement("div");
   renderOpportunityExplorer(container, store, { expStatus: "inbox" }, { switchTab() {}, rerender() {} });
 
   const cards = container.findAll(n => n.classList.contains("sh-opp-card"));
@@ -445,7 +298,7 @@ test("#19 CommandCenter preserves confirmAdoptId/dismissingId on failure and cle
   });
 
   const uiState = { confirmAdoptId: "c1", dismissingId: "c1", editingHoursOppId: "a1" };
-  const container = new FakeElement("div");
+  const container = createMockElement("div");
   const rerender = () => {
     container.empty();
     renderCommandCenter(container, store, uiState, { switchTab() {}, rerender, startQuiz() {} });
@@ -525,7 +378,7 @@ test("#19 OpportunityExplorer preserves expConfirmAdoptId/expDismissId on failur
     expDismissId: "x1",
     expandedOppId: "x1",
   };
-  const container = new FakeElement("div");
+  const container = createMockElement("div");
   const rerender = () => {
     container.empty();
     renderOpportunityExplorer(container, store, uiState, { switchTab() {}, rerender });
@@ -582,9 +435,9 @@ test("#59 OpportunityExplorer report and archive links stay bound to the right p
   ];
 
   const uiState = { expStatus: "inbox", expRepOpen: false };
-  const liveContainer = new FakeElement("div");
+  const liveContainer = createMockElement("div");
   const renderOnce = () => {
-    const stage = new FakeElement("div");
+    const stage = createMockElement("div");
     renderOpportunityExplorer(stage, store, uiState, { switchTab() {}, rerender() {} });
     patchChildren(liveContainer, stage.children);
   };
@@ -648,7 +501,7 @@ test("#63 CommandCenter exits custom hours editing mode on saveHours (number/emp
 
   const uiState = { calLayout: "compact", editingHoursOppId: "h1" };
   let rerenderCount = 0;
-  const container = new FakeElement("div");
+  const container = createMockElement("div");
   const rerender = () => {
     rerenderCount += 1;
     container.empty();

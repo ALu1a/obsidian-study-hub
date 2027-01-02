@@ -5,6 +5,8 @@ import path from "node:path";
 import vm from "node:vm";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { collectMarkup, createMockDom } from "./helpers/mock-dom.mjs";
+import { createObsidianMock } from "./helpers/mock-obsidian.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -87,25 +89,7 @@ test("build.mjs produces valid dist artifacts and dist/main.js loads cleanly wit
   );
 
   // Execute bundled CommonJS module in an isolated VM with a minimal Obsidian mock
-  class MockPlugin {
-    constructor(app, manifest) {
-      this.app = app;
-      this.manifest = manifest;
-    }
-  }
-  class MockItemView {}
-  class MockMarkdownRenderChild {}
-  class MockComponent {}
-  class MockNotice {}
-
-  const mockObsidian = {
-    Plugin: MockPlugin,
-    ItemView: MockItemView,
-    MarkdownRenderChild: MockMarkdownRenderChild,
-    MarkdownRenderer: { render: async () => {} },
-    Notice: MockNotice,
-    Component: MockComponent,
-  };
+  const mockObsidian = createObsidianMock();
 
   const sandboxModule = { exports: {} };
   const context = vm.createContext({
@@ -126,7 +110,7 @@ test("build.mjs produces valid dist artifacts and dist/main.js loads cleanly wit
 
   const PluginClass = sandboxModule.exports;
   assert.equal(typeof PluginClass, "function", "dist/main.js must export default plugin class");
-  assert.equal(PluginClass.prototype instanceof MockPlugin, true, "exported class must extend obsidian.Plugin");
+  assert.equal(PluginClass.prototype instanceof mockObsidian.Plugin, true, "exported class must extend obsidian.Plugin");
   assert.equal(typeof PluginClass.prototype.onload, "function");
   assert.equal(typeof PluginClass.prototype.onunload, "function");
   assert.equal(typeof PluginClass.prototype.openHubTab, "function");
@@ -186,366 +170,16 @@ test("src/ remains mobile-compatible (no Node built-ins) and repo has no hardcod
   assert.doesNotMatch(buildContent, localDrivePathPattern, "build.mjs must not hardcode local drive paths");
 });
 
-function createBundleText(text) {
-  const node = {
-    nodeType: 3,
-    textContent: String(text ?? ""),
-    parentNode: null,
-    remove() {
-      if (node.parentNode) node.parentNode.removeChild?.(node);
-    },
-    cloneNode() {
-      return createBundleText(node.textContent);
-    },
-    contains() {
-      return false;
-    },
-  };
-  return node;
-}
-
-function createBundleElement(tag = "div") {
-  let children = [];
-  let parent = null;
-  const listeners = new Map();
-  const attrs = new Map();
-  const node = {
-    nodeType: 1,
-    tagName: String(tag).toUpperCase(),
-    className: "",
-    innerHTML: "",
-    textContent: "",
-    type: "",
-    title: "",
-    value: "",
-    checked: false,
-    disabled: false,
-    open: false,
-    selected: false,
-    style: {},
-    get children() {
-      return children;
-    },
-    get childNodes() {
-      return children;
-    },
-    get parentNode() {
-      return parent;
-    },
-    set parentNode(value) {
-      parent = value;
-    },
-    get parentElement() {
-      return parent && parent.nodeType === 1 ? parent : null;
-    },
-    set parentElement(value) {
-      parent = value;
-    },
-    get firstChild() {
-      return children[0] || null;
-    },
-    get lastChild() {
-      return children[children.length - 1] || null;
-    },
-    get firstElementChild() {
-      return children.find((child) => child.nodeType === 1) || null;
-    },
-    get lastElementChild() {
-      for (let index = children.length - 1; index >= 0; index--) {
-        if (children[index].nodeType === 1) return children[index];
-      }
-      return null;
-    },
-    get nextSibling() {
-      if (!parent) return null;
-      const index = parent.children.indexOf(node);
-      return index >= 0 ? parent.children[index + 1] || null : null;
-    },
-    get previousSibling() {
-      if (!parent) return null;
-      const index = parent.children.indexOf(node);
-      return index > 0 ? parent.children[index - 1] : null;
-    },
-    get nextElementSibling() {
-      if (!parent) return null;
-      const siblings = parent.children;
-      for (let index = siblings.indexOf(node) + 1; index > 0 && index < siblings.length; index++) {
-        if (siblings[index].nodeType === 1) return siblings[index];
-      }
-      return null;
-    },
-    get previousElementSibling() {
-      if (!parent) return null;
-      const siblings = parent.children;
-      for (let index = siblings.indexOf(node) - 1; index >= 0; index--) {
-        if (siblings[index].nodeType === 1) return siblings[index];
-      }
-      return null;
-    },
-    scrollTop: 0,
-    clientWidth: 960,
-    offsetLeft: 0,
-    offsetWidth: 0,
-    isConnected: true,
-    offsetParent: {},
-    dataset: {},
-    empty() {
-      for (const child of children) child.parentNode = null;
-      children = [];
-      node.innerHTML = "";
-      node.textContent = "";
-    },
-    addClass(...names) {
-      node.classList.add(...names);
-    },
-    removeClass(...names) {
-      node.classList.remove(...names);
-    },
-    setText(text) {
-      node.textContent = String(text ?? "");
-    },
-    setAttribute(key, value) {
-      attrs.set(key, String(value));
-    },
-    getAttribute(key) {
-      return attrs.has(key) ? attrs.get(key) : null;
-    },
-    hasAttribute(key) {
-      return attrs.has(key);
-    },
-    removeAttribute(key) {
-      attrs.delete(key);
-    },
-    appendChild(child) {
-      if (!child) return child;
-      if (child.parentNode) child.parentNode.removeChild?.(child);
-      child.parentNode = node;
-      children.push(child);
-      return child;
-    },
-    insertBefore(child, ref) {
-      if (!child) return child;
-      if (ref == null) return node.appendChild(child);
-      if (child === ref) return child;
-      if (child.parentNode) child.parentNode.removeChild?.(child);
-      const refIndex = children.indexOf(ref);
-      child.parentNode = node;
-      children.splice(refIndex === -1 ? children.length : refIndex, 0, child);
-      return child;
-    },
-    removeChild(child) {
-      const index = children.indexOf(child);
-      if (index !== -1) {
-        children.splice(index, 1);
-        child.parentNode = null;
-      }
-      return child;
-    },
-    replaceChild(nextChild, oldChild) {
-      const index = children.indexOf(oldChild);
-      if (index === -1) return oldChild;
-      if (nextChild.parentNode) nextChild.parentNode.removeChild?.(nextChild);
-      nextChild.parentNode = node;
-      oldChild.parentNode = null;
-      children[index] = nextChild;
-      return oldChild;
-    },
-    remove() {
-      if (parent?.removeChild) parent.removeChild(node);
-    },
-    contains(target) {
-      if (target === node) return true;
-      return children.some((child) => child === target || (child.contains && child.contains(target)));
-    },
-    closest() {
-      return null;
-    },
-    matches() {
-      return false;
-    },
-    querySelector(selector) {
-      return node.querySelectorAll(selector)[0] || null;
-    },
-    querySelectorAll(selector) {
-      const out = [];
-      const wantClass = selector.startsWith(".") ? selector.slice(1) : null;
-      const wantTag = wantClass ? null : selector.toUpperCase();
-      const walk = (cur) => {
-        for (const child of cur.children || []) {
-          if (wantClass ? child.classList?.contains(wantClass) : child.tagName === wantTag) out.push(child);
-          walk(child);
-        }
-      };
-      walk(node);
-      if (!out.length && wantTag === "BUTTON" && /<button[\s>]/.test(node.innerHTML || "")) {
-        if (!node._innerButton) node._innerButton = createBundleElement("button");
-        out.push(node._innerButton);
-      }
-      return out;
-    },
-    cloneNode(deep = false) {
-      const copy = createBundleElement(tag);
-      copy.className = node.className;
-      copy.innerHTML = node.innerHTML;
-      copy.textContent = node.textContent;
-      copy.type = node.type;
-      copy.title = node.title;
-      copy.value = node.value;
-      copy.placeholder = node.placeholder;
-      copy.checked = node.checked;
-      copy.disabled = node.disabled;
-      copy.open = node.open;
-      copy.selected = node.selected;
-      copy.style = { ...node.style };
-      copy.dataset = { ...node.dataset };
-      for (const [key, value] of attrs) copy.setAttribute(key, value);
-      if (deep) {
-        for (const child of children) copy.appendChild(child.cloneNode(true));
-      }
-      return copy;
-    },
-    addEventListener(type, fn) {
-      if (!listeners.has(type)) listeners.set(type, new Set());
-      listeners.get(type).add(fn);
-    },
-    removeEventListener(type, fn) {
-      listeners.get(type)?.delete(fn);
-    },
-    scrollIntoView() {},
-  };
-  node.classList = {
-    _set: () => new Set(String(node.className || "").split(/\s+/).filter(Boolean)),
-    contains(cls) {
-      return this._set().has(cls);
-    },
-    add(...names) {
-      const set = this._set();
-      for (const name of names) if (name) set.add(name);
-      node.className = [...set].join(" ");
-    },
-    remove(...names) {
-      const set = this._set();
-      for (const name of names) set.delete(name);
-      node.className = [...set].join(" ");
-    },
-    toggle(cls, force) {
-      const set = this._set();
-      const on = force === undefined ? !set.has(cls) : Boolean(force);
-      if (on) set.add(cls);
-      else set.delete(cls);
-      node.className = [...set].join(" ");
-      return on;
-    },
-  };
-  return node;
-}
-
-function createBundleDom() {
-  const document = {
-    body: createBundleElement("body"),
-    activeElement: null,
-    createElement: (tag) => createBundleElement(tag),
-    createElementNS: (_namespace, tag) => createBundleElement(tag),
-    createTextNode: (text) => createBundleText(text),
-    querySelectorAll: () => [],
-    execCommand: () => false,
-    addEventListener() {},
-    removeEventListener() {},
-  };
-  const window = {
-    innerWidth: 1280,
-    addEventListener() {},
-    removeEventListener() {},
-  };
-  return { document, window };
-}
-
 function createBundleObsidian(dom, notices) {
-  class Component {
-    constructor() {
-      this._children = [];
-      this._loaded = false;
-    }
-    load() {
-      this._loaded = true;
-    }
-    unload() {
-      this._loaded = false;
-    }
-    addChild(child) {
-      this._children.push(child);
-      return child;
-    }
-  }
-  class PluginMock extends Component {
-    constructor(app, manifest) {
-      super();
-      this.app = app;
-      this.manifest = manifest;
-      this._registeredViews = new Map();
-      this._codeBlockProcessors = new Map();
-      this._events = [];
-      this._domEvents = [];
-    }
-    async loadData() {
-      return null;
-    }
-    async saveData() {}
-    registerView(type, creator) {
-      this._registeredViews.set(type, creator);
-    }
-    registerMarkdownCodeBlockProcessor(lang, handler) {
-      this._codeBlockProcessors.set(lang, handler);
-    }
-    registerDomEvent(el, type, fn) {
-      this._domEvents.push({ el, type, fn });
-      el.addEventListener?.(type, fn);
-    }
-    registerEvent(ref) {
-      this._events.push(ref);
-    }
-    addRibbonIcon() {}
-    addCommand() {}
-    addStatusBarItem() {
-      return dom.document.createElement("div");
-    }
-  }
-  class ItemViewMock extends Component {
-    constructor(leaf) {
-      super();
-      this.leaf = leaf;
-      this.app = leaf?.app;
-      this.containerEl = dom.document.createElement("div");
-      this.containerEl.appendChild(dom.document.createElement("div"));
-      this.containerEl.appendChild(dom.document.createElement("div"));
-    }
-    async setState() {}
-  }
-  class MarkdownRenderChildMock extends Component {
-    constructor(containerEl) {
-      super();
-      this.containerEl = containerEl;
-    }
-  }
-  class NoticeMock {
-    constructor(message, timeout) {
-      notices.push({ message: String(message), timeout });
-    }
-  }
-  return {
-    Plugin: PluginMock,
-    ItemView: ItemViewMock,
-    MarkdownRenderChild: MarkdownRenderChildMock,
-    Component,
-    Notice: NoticeMock,
-    MarkdownRenderer: {
-      render: async (_app, markdown, targetEl) => {
-        const el = dom.document.createElement("div");
-        el.textContent = String(markdown ?? "");
-        targetEl.appendChild(el);
-      },
+  return createObsidianMock({
+    notices,
+    createElement: dom.document.createElement,
+    onRender: async (_app, markdown, targetEl) => {
+      const el = dom.document.createElement("div");
+      el.textContent = String(markdown ?? "");
+      targetEl.appendChild(el);
     },
-  };
+  });
 }
 
 function createBundleApp() {
@@ -704,16 +338,10 @@ function createBundleState() {
   };
 }
 
-function collectBundleMarkup(node) {
-  let out = `${node.innerHTML || ""}${node.textContent || ""}`;
-  for (const child of node.children || []) out += `\n${collectBundleMarkup(child)}`;
-  return out;
-}
-
 test("dist/main.js renders all six tabs and starts the quiz runner with minimal DOM and obsidian mocks", async (t) => {
   ensureDistBuilt();
   const bundleCode = fs.readFileSync(path.join(DIST_DIR, "main.js"), "utf8");
-  const dom = createBundleDom();
+  const dom = createMockDom({ innerWidth: 1280 });
   const notices = [];
   const obsidian = createBundleObsidian(dom, notices);
   const sandboxModule = { exports: {} };
@@ -772,7 +400,7 @@ test("dist/main.js renders all six tabs and starts the quiz runner with minimal 
   for (const [tab, needles] of Object.entries(expectations)) {
     shell.switchTab(tab);
     shell.render();
-    const markup = collectBundleMarkup(view.containerEl);
+    const markup = collectMarkup(view.containerEl);
     for (const label of tabLabels) {
       assert.ok(markup.includes(label), `tab label ${label} should remain visible on ${tab}`);
     }
@@ -786,7 +414,7 @@ test("dist/main.js renders all six tabs and starts the quiz runner with minimal 
   assert.equal(shell.uiState.quiz.active, true);
   shell.uiState.quiz.revealed = true;
   shell.render();
-  const quizMarkup = collectBundleMarkup(view.containerEl);
+  const quizMarkup = collectMarkup(view.containerEl);
   for (const needle of ["题干 1：极限的定义", "参考答案与得分点", "答案 1：epsilon-delta"]) {
     assert.ok(quizMarkup.includes(needle), `quiz runner should render ${needle}`);
   }
