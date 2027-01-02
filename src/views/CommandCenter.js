@@ -67,7 +67,9 @@ export function renderCommandCenter(container, store, uiState, callbacks) {
   const today = state.today;
   const shellW = getCalWidth(uiState);
   const canFullMonth = shellW >= 760 && !isNarrow(uiState);
-  const kaoyanSummary = computeKaoyanSummary(state.kaoyanState, today);
+  const kaoyanSummary = typeof store.getKaoyanSummary === "function"
+    ? store.getKaoyanSummary()
+    : computeKaoyanSummary(state.kaoyanState, today);
   const isKaoyanPrimary = Boolean(kaoyanSummary);
 
   if (uiState.calMode == null) uiState.calMode = "all"; // "all" | "academic" | "kaoyan" | "active-opp"

@@ -21,6 +21,7 @@ import {
   computeActiveWeeklyHours,
   applyOpportunityAction,
   normalizeKaoyanState,
+  computeKaoyanSummary,
   toggleKaoyanChecklistItemInState,
   setKaoyanWeekModeInState,
   setKaoyanPaperMarksInState,
@@ -140,6 +141,18 @@ export class StudyHubStore {
     };
     this._undoTimer = null;
     this._refreshTimer = null;
+    this._kaoyanSummaryCache = null;
+  }
+
+  getKaoyanSummary() {
+    const { kaoyanState, today } = this.state;
+    const cached = this._kaoyanSummaryCache;
+    if (cached && cached.kaoyanState === kaoyanState && cached.today === today) {
+      return cached.summary;
+    }
+    const summary = computeKaoyanSummary(kaoyanState, today);
+    this._kaoyanSummaryCache = { kaoyanState, today, summary };
+    return summary;
   }
 
   _notify(message, timeout = 4500) {

@@ -169,33 +169,33 @@ export function renderOpportunityExplorer(container, store, uiState, callbacks) 
   root.appendChild(listHost);
 
   // 近期极简速报 & 历史归档直达（持久化展开状态）
-  const repSec = el("details", "sh-card sh-details");
+  const repSec = setKey(el("details", "sh-card sh-details"), "exp-reports");
   if (uiState.expRepOpen) repSec.open = true;
-  repSec.addEventListener("toggle", () => {
-    uiState.expRepOpen = repSec.open;
+  on(repSec, "toggle", (ev) => {
+    uiState.expRepOpen = Boolean((ev?.currentTarget || repSec).open);
   });
   repSec.appendChild(
     el("summary", "sh-details-sum", `每日速报文档（新期 ${state.reports.length} · 历史归档 ${state.archivedReports.length}）`)
   );
   const repBody = el("div", "sh-rep-links");
   for (const r of state.reports.slice(0, 8)) {
-    const row = el("div", "sh-rep-row");
+    const row = setKey(el("div", "sh-rep-row"), `rep-${r.path}`);
     const modeBadge = getReportModeBadge(r);
     if (modeBadge) {
       row.appendChild(el("span", `sh-pill sh-pill-${modeBadge.tone}`, escapeHtml(modeBadge.label)));
     }
     const b = el("button", "sh-link-btn sh-rep-link", `${escapeHtml(r.name)}（直接 ${r.qualified} · 附条件 ${r.conditional}）`);
     b.type = "button";
-    b.addEventListener("click", () => store.openFile(r.path));
+    on(b, "click", () => store.openFile(r.path));
     row.appendChild(b);
     repBody.appendChild(row);
   }
   if (state.archivedReports.length) {
     repBody.appendChild(el("div", "sh-muted-tag sh-mt-sm", `历史简报归档（归档/ 共 ${state.archivedReports.length} 份）：`));
     for (const ar of state.archivedReports.slice(0, 12)) {
-      const b = el("button", "sh-link-btn sh-rep-link is-muted", escapeHtml(ar.name));
+      const b = setKey(el("button", "sh-link-btn sh-rep-link is-muted", escapeHtml(ar.name)), `arch-rep-${ar.path}`);
       b.type = "button";
-      b.addEventListener("click", () => store.openFile(ar.path));
+      on(b, "click", () => store.openFile(ar.path));
       repBody.appendChild(b);
     }
   }
@@ -320,7 +320,7 @@ function renderOppCard(opp, today, store, uiState, rerenderList, budgetCtx, call
     const cBtns = el("div", "sh-btn-row");
     const yesBtn = el("button", "sh-btn sh-btn-ochre sh-btn-sm", "仍要采纳");
     yesBtn.type = "button";
-    yesBtn.addEventListener("click", async () => {
+    on(yesBtn, "click", async () => {
       await runOpportunityAction(store, opp.id, "adopt", {}, {
         onSuccess: () => {
           const hadConfirm = uiState.expConfirmAdoptId != null;
@@ -331,7 +331,7 @@ function renderOppCard(opp, today, store, uiState, rerenderList, budgetCtx, call
     });
     const noBtn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", "取消");
     noBtn.type = "button";
-    noBtn.addEventListener("click", () => {
+    on(noBtn, "click", () => {
       uiState.expConfirmAdoptId = null;
       rerenderList();
     });
@@ -348,7 +348,7 @@ function renderOppCard(opp, today, store, uiState, rerenderList, budgetCtx, call
     for (const r of DISMISS_REASONS) {
       const c = el("button", "sh-chip-btn", escapeHtml(r));
       c.type = "button";
-      c.addEventListener("click", async () => {
+      on(c, "click", async () => {
         await runOpportunityAction(store, opp.id, "dismiss", { reason: r }, {
           onSuccess: () => {
             const hadDismiss = uiState.expDismissId != null;
@@ -393,20 +393,25 @@ function renderOppCard(opp, today, store, uiState, rerenderList, budgetCtx, call
 
     const saveMeta = el("button", "sh-btn sh-btn-primary sh-btn-sm", "保存备注");
     saveMeta.type = "button";
-    saveMeta.addEventListener("click", async () => {
-      if (whIn.validity?.badInput) {
-        errEl.textContent = "自定周工时须为 0 至 20 之间的数字";
-        errEl.style.display = "";
+    on(saveMeta, "click", async (ev) => {
+      const liveDet = ev?.currentTarget?.closest?.(".sh-opp-detail") || null;
+      const liveInputs = liveDet?.querySelectorAll?.("input") || [];
+      const liveWh = liveInputs[0] || whIn;
+      const liveNote = liveInputs[1] || noteIn;
+      const liveErr = liveDet?.querySelector?.(".sh-inline-error") || errEl;
+      if (liveWh.validity?.badInput) {
+        liveErr.textContent = "自定周工时须为 0 至 20 之间的数字";
+        liveErr.style.display = "";
         store._notify("自定周工时须为 0 至 20 之间的数字");
         return;
       }
-      const rawWh = whIn.value.trim();
+      const rawWh = liveWh.value.trim();
       let customHours = null;
       if (rawWh !== "") {
         const num = Number(rawWh);
         if (!Number.isFinite(num) || num < 0 || num > 20) {
-          errEl.textContent = "自定周工时须在 0 至 20 小时之间";
-          errEl.style.display = "";
+          liveErr.textContent = "自定周工时须在 0 至 20 小时之间";
+          liveErr.style.display = "";
           store._notify("自定周工时须在 0 至 20 小时之间");
           return;
         }
@@ -417,16 +422,16 @@ function renderOppCard(opp, today, store, uiState, rerenderList, budgetCtx, call
         opp.id,
         "update-meta",
         {
-          note: noteIn.value.trim(),
+          note: liveNote.value.trim(),
           custom_weekly_hours: customHours,
         },
         {
           onSuccess: () => {
-            errEl.style.display = "none";
+            liveErr.style.display = "none";
           },
           onFailure: ({ failMessage }) => {
-            errEl.textContent = failMessage;
-            errEl.style.display = "";
+            liveErr.textContent = failMessage;
+            liveErr.style.display = "";
           },
         }
       );

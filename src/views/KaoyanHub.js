@@ -79,7 +79,9 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
   const today = state.today;
   const root = setKey(el("div", "sh-view sh-ky"), "view-ky");
 
-  const summary = computeKaoyanSummary(state.kaoyanState, today);
+  const summary = typeof store.getKaoyanSummary === "function"
+    ? store.getKaoyanSummary()
+    : computeKaoyanSummary(state.kaoyanState, today);
   const readError = state.readFailedPaths?.["考研/data/kaoyan-state.json"] || "";
 
   if (!summary) {
@@ -92,7 +94,7 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
     emptyCard.appendChild(el("div", "sh-empty", escapeHtml(emptyMsg)));
     const openIdxBtn = el("button", "sh-btn sh-btn-primary sh-btn-sm", "打开考研索引");
     openIdxBtn.type = "button";
-    openIdxBtn.addEventListener("click", () => store.openFile("考研/00-考研索引.md"));
+    on(openIdxBtn, "click", () => store.openFile("考研/00-考研索引.md"));
     emptyCard.appendChild(openIdxBtn);
     root.appendChild(emptyCard);
     container.appendChild(root);

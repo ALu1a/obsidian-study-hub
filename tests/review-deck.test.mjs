@@ -847,3 +847,153 @@ test("ReviewDeck #44: handles undefined return from MarkdownRenderer.render clea
   assert.ok(container.findButtonByText("上一题"));
   assert.ok(container.findButtonByText("跳过"));
 });
+
+test("PR5: morphed mock timer bar pause -> resume toggles running using fresh store state", async () => {
+  const { patchChildren } = await import("../src/domPatch.js");
+
+  class MorphNode {
+    constructor(tag) {
+      this.nodeType = 1;
+      this.tagName = String(tag).toUpperCase();
+      this.parentNode = null;
+      this.children = [];
+      this.childNodes = [];
+      this._attrs = new Map();
+      this.dataset = {};
+      this.style = {};
+      this.type = "";
+      this.value = "";
+      this.placeholder = "";
+      this.min = "";
+      this.max = "";
+      this.step = "";
+      this.disabled = false;
+      this._text = "";
+      this._innerHTML = "";
+      this._listeners = new Map();
+    }
+    get className() { return this._attrs.get("class") || ""; }
+    set className(v) { if (v) this._attrs.set("class", String(v)); else this._attrs.delete("class"); }
+    get innerHTML() { return this._innerHTML; }
+    set innerHTML(v) {
+      const s = String(v ?? "");
+      this._innerHTML = s;
+      this.children = [];
+      this.childNodes = [];
+      this._text = s.includes("<") ? "" : s;
+    }
+    get textContent() { return this.children.length ? this.children.map(c => c.textContent).join("") : this._text; }
+    set textContent(v) { this._text = String(v ?? ""); this.children = []; this.childNodes = []; }
+    get attributes() { return Array.from(this._attrs.entries()).map(([name, value]) => ({ name, value })); }
+    get firstElementChild() { return this.children[0] || null; }
+    get nextElementSibling() {
+      if (!this.parentNode) return null;
+      const idx = this.parentNode.children.indexOf(this);
+      return idx >= 0 ? (this.parentNode.children[idx + 1] || null) : null;
+    }
+    setAttribute(k, v) { this._attrs.set(k, String(v)); if (k === "data-key") this.dataset.key = String(v); }
+    getAttribute(k) { return this._attrs.has(k) ? this._attrs.get(k) : null; }
+    hasAttribute(k) { return this._attrs.has(k); }
+    removeAttribute(k) { this._attrs.delete(k); if (k === "data-key") delete this.dataset.key; }
+    _detach(n) {
+      if (n.parentNode) {
+        n.parentNode.children = n.parentNode.children.filter(c => c !== n);
+        n.parentNode.childNodes = n.parentNode.childNodes.filter(c => c !== n);
+        n.parentNode = null;
+      }
+    }
+    appendChild(c) { this._detach(c); c.parentNode = this; this.children.push(c); this.childNodes.push(c); return c; }
+    insertBefore(c, ref) {
+      this._detach(c);
+      c.parentNode = this;
+      const idx = ref ? this.children.indexOf(ref) : -1;
+      if (idx === -1) { this.children.push(c); this.childNodes.push(c); }
+      else { this.children.splice(idx, 0, c); this.childNodes.splice(idx, 0, c); }
+      return c;
+    }
+    remove() { this._detach(this); }
+    isEqualNode() { return false; }
+    addEventListener(type, fn) {
+      if (!this._listeners.has(type)) this._listeners.set(type, []);
+      this._listeners.get(type).push(fn);
+    }
+    async trigger(type) {
+      const fns = this._listeners.get(type) || [];
+      for (const fn of fns) await fn({ target: this, currentTarget: this });
+    }
+    findAll(pred, out = []) {
+      if (pred(this)) out.push(this);
+      for (const ch of this.children) ch.findAll?.(pred, out);
+      return out;
+    }
+    closest(sel) {
+      let cur = this;
+      while (cur) {
+        if (sel.startsWith(".") && cur.className.split(/\s+/).includes(sel.slice(1))) return cur;
+        cur = cur.parentNode;
+      }
+      return null;
+    }
+  }
+
+  const origCreate = globalThis.document.createElement;
+  globalThis.document.createElement = (tag) => new MorphNode(tag);
+  try {
+    const patches = [];
+    const store = {
+      app: {},
+      state: {
+        today: "2026-12-30",
+        clozeMode: false,
+        courses: [],
+        studyProgress: { questions: {}, mockRuns: [] },
+        mockTimer: {
+          active: true,
+          running: true,
+          course: "math",
+          displayName: "高数",
+          path: "mock.md",
+          durationSec: 7200,
+          fullScore: 100,
+          startedAt: Date.now() - 10_000,
+          pausedElapsed: 0,
+        },
+      },
+      async updateMockTimer(patch) {
+        patches.push(patch);
+        this.state.mockTimer = { ...this.state.mockTimer, ...patch };
+      },
+      openFile() {},
+    };
+    const uiState = { quiz: { active: false } };
+    const host = new MorphNode("div");
+    const callbacks = { rerender() {}, toggleCloze() {}, startQuiz() {} };
+
+    const morphRender = () => {
+      const scratch = new MorphNode("div");
+      renderReviewDeck(scratch, store, uiState, callbacks, obsidianApi);
+      patchChildren(host, Array.from(scratch.children));
+    };
+
+    morphRender();
+    const pauseBtn = host.findAll(n => n.tagName === "BUTTON" && n.textContent.includes("暂停"))[0];
+    assert.ok(pauseBtn);
+    assert.equal(pauseBtn._listeners.get("click").length, 1);
+
+    await pauseBtn.trigger("click");
+    assert.equal(patches.length, 1);
+    assert.equal(patches[0].running, false);
+
+    // Morph in place: same button node is reused and now displays "继续"
+    morphRender();
+    const resumeBtn = host.findAll(n => n.tagName === "BUTTON" && n.textContent.includes("继续"))[0];
+    assert.equal(resumeBtn, pauseBtn, "morphed button node should be reused in place");
+    assert.equal(resumeBtn._listeners.get("click").length, 1, "must not stack duplicate listeners");
+
+    await resumeBtn.trigger("click");
+    assert.equal(patches.length, 2);
+    assert.equal(patches[1].running, true, "clicking 继续 after morph must resume (not re-pause with stale closure)");
+  } finally {
+    globalThis.document.createElement = origCreate;
+  }
+});

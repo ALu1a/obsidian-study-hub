@@ -485,3 +485,168 @@ test("Issue #14: delayed saves guard re-entry and read latest preferences instea
   assert.equal(propBtns[0].disabled, false);
   assert.equal(propBtns[1].disabled, false);
 });
+
+test("PR5: morphed tag deletion and proposal approval never fire stale #0 closures for item #1", async () => {
+  const { patchChildren } = await import("../src/domPatch.js");
+
+  class MorphEl {
+    constructor(tag) {
+      this.nodeType = 1;
+      this.tagName = String(tag).toUpperCase();
+      this.parentNode = null;
+      this.children = [];
+      this.childNodes = [];
+      this._attrs = new Map();
+      this.dataset = {};
+      this.style = {};
+      this.type = "";
+      this.value = "";
+      this.placeholder = "";
+      this.disabled = false;
+      this.open = false;
+      this._text = "";
+      this._innerHTML = "";
+      this._listeners = new Map();
+      this.classList = {
+        contains: (cls) => this.className.split(/\s+/).includes(cls),
+      };
+    }
+    get className() { return this._attrs.get("class") || ""; }
+    set className(v) { if (v) this._attrs.set("class", String(v)); else this._attrs.delete("class"); }
+    get innerHTML() { return this._innerHTML; }
+    set innerHTML(v) {
+      this._innerHTML = String(v ?? "");
+      this.children = [];
+      this.childNodes = [];
+      if (this._innerHTML.includes("<button")) {
+        const m = this._innerHTML.match(/<button[^>]*class="([^"]*)"[^>]*>/);
+        const btn = new MorphEl("button");
+        btn.className = m ? m[1] : "";
+        btn.parentNode = this;
+        this.children.push(btn);
+        this.childNodes.push(btn);
+      }
+    }
+    get textContent() { return this.children.length ? this.children.map(c => c.textContent).join("") : this._text; }
+    set textContent(v) { this._text = String(v ?? ""); this.children = []; this.childNodes = []; }
+    get attributes() { return Array.from(this._attrs.entries()).map(([name, value]) => ({ name, value })); }
+    get firstElementChild() { return this.children[0] || null; }
+    get nextElementSibling() {
+      if (!this.parentNode) return null;
+      const idx = this.parentNode.children.indexOf(this);
+      return idx >= 0 ? (this.parentNode.children[idx + 1] || null) : null;
+    }
+    setAttribute(k, v) { this._attrs.set(k, String(v)); if (k === "data-key") this.dataset.key = String(v); }
+    getAttribute(k) { return this._attrs.has(k) ? this._attrs.get(k) : null; }
+    hasAttribute(k) { return this._attrs.has(k); }
+    removeAttribute(k) { this._attrs.delete(k); if (k === "data-key") delete this.dataset.key; }
+    _detach(n) {
+      if (n.parentNode) {
+        n.parentNode.children = n.parentNode.children.filter(c => c !== n);
+        n.parentNode.childNodes = n.parentNode.childNodes.filter(c => c !== n);
+        n.parentNode = null;
+      }
+    }
+    appendChild(c) { this._detach(c); c.parentNode = this; this.children.push(c); this.childNodes.push(c); return c; }
+    insertBefore(c, ref) {
+      this._detach(c);
+      c.parentNode = this;
+      const idx = ref ? this.children.indexOf(ref) : -1;
+      if (idx === -1) { this.children.push(c); this.childNodes.push(c); }
+      else { this.children.splice(idx, 0, c); this.childNodes.splice(idx, 0, c); }
+      return c;
+    }
+    remove() { this._detach(this); }
+    isEqualNode() { return false; }
+    addEventListener(type, fn) {
+      if (!this._listeners.has(type)) this._listeners.set(type, []);
+      this._listeners.get(type).push(fn);
+    }
+    async trigger(type) {
+      const fns = this._listeners.get(type) || [];
+      for (const fn of fns) await fn({ preventDefault() {}, target: this, currentTarget: this });
+    }
+    closest(sel) {
+      let cur = this;
+      while (cur) {
+        if (sel.startsWith(".") && cur.classList.contains(sel.slice(1))) return cur;
+        cur = cur.parentNode;
+      }
+      return null;
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const match = (n) => sel.startsWith(".") ? n.classList.contains(sel.slice(1)) : n.tagName === sel.toUpperCase();
+      const walk = (n) => {
+        for (const ch of n.children) {
+          if (match(ch)) out.push(ch);
+          walk(ch);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  }
+
+  const origCreate = globalThis.document.createElement;
+  globalThis.document.createElement = (tag) => new MorphEl(tag);
+  try {
+    clearNotices();
+    const approved = [];
+    const store = createMockStore(
+      { blocked_keywords: ["tag-0", "tag-1"] },
+      {
+        proposals: [
+          { id: "p-0", title: "提案0", content: "内容0", rationale: "理由0" },
+          { id: "p-1", title: "提案1", content: "内容1", rationale: "理由1" },
+        ],
+      }
+    );
+    store.approveProposal = async (p) => {
+      approved.push(p.id);
+      store.state.preferences = {
+        ...store.state.preferences,
+        approved_profile_patches: [...store.state.preferences.approved_profile_patches, { id: p.id }],
+      };
+      return true;
+    };
+
+    const host = new MorphEl("div");
+    const morphRender = () => {
+      const scratch = new MorphEl("div");
+      renderProfileStudio(scratch, store, { shellWidth: 1280 });
+      patchChildren(host, Array.from(scratch.children));
+    };
+
+    morphRender();
+
+    // 1) Tag deletion: delete tag-0 -> morph -> delete remaining tag-1
+    let tagBlock = host.querySelectorAll(".sh-tag-block")[0];
+    let delBtns = tagBlock.querySelectorAll(".sh-x-btn");
+    assert.equal(delBtns.length, 2);
+    await delBtns[0].trigger("click");
+    assert.deepEqual(store.state.preferences.blocked_keywords, ["tag-1"]);
+
+    morphRender();
+    tagBlock = host.querySelectorAll(".sh-tag-block")[0];
+    delBtns = tagBlock.querySelectorAll(".sh-x-btn");
+    assert.equal(delBtns.length, 1);
+    await delBtns[0].trigger("click");
+    assert.deepEqual(store.state.preferences.blocked_keywords, [], "deleting remaining tag-1 after morph must delete tag-1, not stale tag-0");
+
+    // 2) Proposal approval: approve p-0 -> morph -> approve remaining p-1
+    let propItems = host.querySelectorAll(".sh-proposal");
+    assert.equal(propItems.length, 2);
+    await propItems[0].querySelectorAll("button")[0].trigger("click");
+    assert.deepEqual(approved, ["p-0"]);
+
+    morphRender();
+    propItems = host.querySelectorAll(".sh-proposal");
+    assert.equal(propItems.length, 1);
+    await propItems[0].querySelectorAll("button")[0].trigger("click");
+    assert.deepEqual(approved, ["p-0", "p-1"], "approving remaining p-1 after morph must approve p-1, not stale p-0");
+  } finally {
+    globalThis.document.createElement = origCreate;
+  }
+});

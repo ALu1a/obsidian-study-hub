@@ -39,7 +39,7 @@ function appendRichNote(containerEl, noteText, store) {
           btn.type = "button";
           btn.className = "sh-link-btn is-inline";
           btn.textContent = label;
-          btn.addEventListener("click", () => store.openFile(resolved));
+          on(btn, "click", () => store.openFile(resolved));
           containerEl.appendChild(btn);
         } else {
           containerEl.appendChild(document.createTextNode(m[0]));
@@ -52,7 +52,7 @@ function appendRichNote(containerEl, noteText, store) {
       btn.type = "button";
       btn.className = "sh-link-btn is-inline";
       btn.textContent = label;
-      btn.addEventListener("click", () => store.openFile(target));
+      on(btn, "click", () => store.openFile(target));
       containerEl.appendChild(btn);
     }
     lastIndex = tokenRe.lastIndex;
@@ -420,8 +420,8 @@ function renderQuickAddForm(store, uiState, callbacks) {
   for (const field of ["course", "title", "due", "note", "linkPath"]) {
     const inp = form.querySelector(`[name="${field}"]`);
     inp.value = draft[field] || "";
-    inp.addEventListener("input", () => {
-      draft[field] = inp.value;
+    on(inp, "input", (ev) => {
+      draft[field] = (ev?.currentTarget || inp).value;
     });
   }
 
@@ -430,7 +430,7 @@ function renderQuickAddForm(store, uiState, callbacks) {
   sub.type = "submit";
   const cancel = el("button", "sh-btn sh-btn-ghost sh-btn-sm", "取消");
   cancel.type = "button";
-  cancel.addEventListener("click", () => {
+  on(cancel, "click", () => {
     uiState.hwAddOpen = false;
     callbacks.rerender();
   });
@@ -438,9 +438,10 @@ function renderQuickAddForm(store, uiState, callbacks) {
   btns.appendChild(cancel);
   form.appendChild(btns);
 
-  form.addEventListener("submit", async (ev) => {
+  on(form, "submit", async (ev) => {
     ev.preventDefault();
-    const fd = new FormData(form);
+    const liveForm = ev?.currentTarget || form;
+    const fd = new FormData(liveForm);
     const ok = await store.addHomework({
       course: String(fd.get("course") || ""),
       title: String(fd.get("title") || ""),

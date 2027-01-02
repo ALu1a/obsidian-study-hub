@@ -632,3 +632,143 @@ test("P2: shell keeps the same topbar, navigation, and tab nodes across render a
   assert.equal(kaoyanEntry.btn.classList.contains("is-active"), true);
   shell.destroy();
 });
+
+test("PR5: _mockTicker is demand-driven (idle off, starts when active+running, stops on pause/clear)", async (t) => {
+  const { plugin } = createLoadedPlugin(t);
+  await plugin.onload();
+
+  assert.equal(plugin._mockTicker, null, "ticker must NOT run when mockTimer is inactive");
+
+  // Active but paused -> still off
+  await plugin.store.setMockTimer({ active: true, running: false, durationSec: 3600, pausedElapsed: 10 });
+  assert.equal(plugin._mockTicker, null, "ticker must NOT run when mockTimer is paused");
+
+  // Active and running -> starts
+  await plugin.store.setMockTimer({ active: true, running: true, durationSec: 3600, startedAt: Date.now(), pausedElapsed: 0 });
+  assert.ok(plugin._mockTicker, "ticker must start when mockTimer is active and running");
+
+  // Pause -> stops
+  await plugin.store.updateMockTimer({ running: false, pausedElapsed: 5 });
+  assert.equal(plugin._mockTicker, null, "ticker must stop when mockTimer is paused");
+
+  // Resume -> starts again
+  await plugin.store.updateMockTimer({ running: true, startedAt: Date.now() });
+  assert.ok(plugin._mockTicker, "ticker must restart when mockTimer resumes");
+
+  // Clear -> stops
+  await plugin.store.clearMockTimer();
+  assert.equal(plugin._mockTicker, null, "ticker must stop when mockTimer is cleared");
+
+  // Persisted active+running on onload -> starts immediately
+  const ctx2 = createMockApp();
+  const plugin2 = new StudyHubPlugin(ctx2.app, { id: "study-hub", version: "1.2.0" });
+  t.after(() => plugin2.onunload());
+  plugin2.loadData = async () => ({
+    mockTimer: { active: true, running: true, durationSec: 3600, startedAt: Date.now(), pausedElapsed: 0 },
+  });
+  await plugin2.onload();
+  assert.ok(plugin2._mockTicker, "ticker must start on onload when persisted mockTimer is active+running");
+  plugin2.onunload();
+  assert.equal(plugin2._mockTicker, null, "ticker must stop on onunload");
+});
+
+test("PR5: _onMockTick skips querySelectorAll without shells and reuses cached status bar base text", async (t) => {
+  const { plugin } = createLoadedPlugin(t);
+  let statusText = "";
+  plugin.addStatusBarItem = () => {
+    const el = createMockElement("div");
+    el.setText = (txt) => { statusText = txt; el.textContent = txt; };
+    return el;
+  };
+  await plugin.onload();
+
+  let summaryCalls = 0;
+  plugin.store.getKaoyanSummary = () => {
+    summaryCalls++;
+    return null;
+  };
+  plugin.store.state.loaded = true;
+  plugin.store.state.courses = [];
+  plugin.store.state.homeworks = { todo: [{ completed: false }], done: [] };
+  plugin.store.state.opportunities = [{ status: "inbox" }, { status: "active" }];
+  plugin.store.state.mockTimer = { active: true, running: true, durationSec: 600, startedAt: Date.now(), pausedElapsed: 0 };
+
+  let qsaCalls = 0;
+  const origQsa = globalThis.document.querySelectorAll;
+  globalThis.document.querySelectorAll = (...args) => {
+    qsaCalls++;
+    return origQsa(...args);
+  };
+  t.after(() => { globalThis.document.querySelectorAll = origQsa; });
+
+  plugin.store.emit(); // full update caches _statusBarBaseText
+  assert.equal(summaryCalls, 1);
+  assert.match(statusText, /模考 \d\d:\d\d · 考:待定 · 作业:1 · 机会:1\/1/);
+
+  for (let i = 0; i < 20; i++) {
+    plugin._onMockTick();
+  }
+  assert.equal(summaryCalls, 1, "_onMockTick must NOT recompute getKaoyanSummary on every 1s tick");
+  assert.equal(qsaCalls, 0, "_onMockTick must skip DOM querySelectorAll when _shells is empty");
+});
+
+test("PR5: StudyHubShell destroyed before withViewTransition callback does not render or leak Component", async (t) => {
+  const { plugin } = createLoadedPlugin(t);
+  await plugin.onload();
+  plugin.store.refresh = async () => true;
+  plugin.store.state.loaded = true;
+
+  const { shell } = await mountTestShell(plugin, "command-center");
+  let pendingTransition = null;
+  globalThis.document.startViewTransition = (cb) => {
+    pendingTransition = cb;
+  };
+  t.after(() => { delete globalThis.document.startViewTransition; });
+
+  shell.switchTab("review");
+  assert.equal(typeof pendingTransition, "function");
+
+  let renderViewCalls = 0;
+  shell._renderActiveViewInto = () => { renderViewCalls++; };
+  shell._bodyEl.empty = () => { renderViewCalls++; };
+
+  shell.destroy();
+  pendingTransition();
+  assert.equal(renderViewCalls, 0, "swapView must abort immediately when shell is destroyed");
+});
+
+test("PR5: switchTab from review unloads quiz child even when quiz.active is already false; CodeBlockChild nulls shell", async (t) => {
+  const { plugin } = createLoadedPlugin(t);
+  await plugin.onload();
+  plugin.store.refresh = async () => true;
+
+  const { shell } = await mountTestShell(plugin, "review");
+  let unloaded = 0;
+  shell.uiState.quiz = { active: false };
+  shell.uiState._quizRenderChild = { unload() { unloaded++; } };
+  shell.switchTab("homework");
+  assert.equal(unloaded, 1, "leaving review tab must always unload quiz render child");
+  shell.destroy();
+
+  // Verify StudyHubCodeBlockChild.onunload() nulls this.shell
+  const handler = plugin._codeBlockProcessors.get("study-hub");
+  assert.equal(typeof handler, "function");
+  let child = null;
+  handler("view: command-center", createMockElement("div"), { addChild(c) { child = c; } });
+  assert.ok(child?.shell);
+  child.onload();
+  child.onunload();
+  assert.equal(child.shell, null, "StudyHubCodeBlockChild.onunload() must null this.shell");
+});
+
+test("PR5: statusBar click listener is registered via registerDomEvent", async (t) => {
+  const { plugin } = createLoadedPlugin(t);
+  const sb = createMockElement("div");
+  plugin.addStatusBarItem = () => sb;
+  await plugin.onload();
+
+  assert.ok(
+    plugin._domEvents.some((entry) => entry.el === sb && entry.type === "click"),
+    "statusBarEl click listener must be registered via registerDomEvent"
+  );
+});

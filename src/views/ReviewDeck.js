@@ -229,10 +229,10 @@ function renderCourseCard(c, today, store, uiState, callbacks) {
     const confirmBtns = el("div", "sh-btn-row");
     const yesBtn = el("button", "sh-btn sh-btn-danger sh-btn-sm", "确认新开");
     yesBtn.type = "button";
-    yesBtn.addEventListener("click", () => launchMockExam(c, store, uiState, callbacks));
+    on(yesBtn, "click", () => launchMockExam(c, store, uiState, callbacks));
     const noBtn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", "取消");
     noBtn.type = "button";
-    noBtn.addEventListener("click", () => {
+    on(noBtn, "click", () => {
       uiState.mockOverwriteCourse = null;
       callbacks.rerender();
     });
@@ -250,7 +250,7 @@ function renderMockTimerBar(store, uiState, callbacks) {
   const elapsed = getMockElapsedSec(mt);
   const remain = Math.max(0, (mt.durationSec || 0) - elapsed);
 
-  const bar = el("section", "sh-card sh-mock-bar");
+  const bar = setKey(el("section", "sh-card sh-mock-bar"), "mock-timer-bar");
   bar.innerHTML = `
     <div class="sh-mock-left">
       <span class="sh-pill sh-pill-${remain === 0 ? "cinnabar" : "accent"}">${remain === 0 ? "计时已归零" : (mt.running ? "模拟考计时中" : "已暂停")}</span>
@@ -262,14 +262,19 @@ function renderMockTimerBar(store, uiState, callbacks) {
   const ctrls = el("div", "sh-btn-row");
   const openBtn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", "打开试卷");
   openBtn.type = "button";
-  openBtn.addEventListener("click", () => store.openFile(mt.path, { newTab: true }));
+  on(openBtn, "click", () => {
+    const cur = store.state.mockTimer;
+    if (cur?.path) store.openFile(cur.path, { newTab: true });
+  });
   ctrls.appendChild(openBtn);
 
   const pauseBtn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", mt.running ? "暂停" : "继续");
   pauseBtn.type = "button";
-  pauseBtn.addEventListener("click", async () => {
-    const curElapsed = getMockElapsedSec(mt);
-    if (mt.running) {
+  on(pauseBtn, "click", async () => {
+    const cur = store.state.mockTimer;
+    if (!cur || !cur.active) return;
+    const curElapsed = getMockElapsedSec(cur);
+    if (cur.running) {
       await store.updateMockTimer({ pausedElapsed: curElapsed, running: false });
     } else {
       await store.updateMockTimer({ startedAt: Date.now(), running: true });
@@ -288,28 +293,33 @@ function renderMockTimerBar(store, uiState, callbacks) {
 
   const finishBtn = el("button", "sh-btn sh-btn-pine sh-btn-sm", "交卷记录");
   finishBtn.type = "button";
-  finishBtn.addEventListener("click", async () => {
-    if (finishBtn.disabled) return;
-    const raw = scoreInput.value.trim();
+  on(finishBtn, "click", async (ev) => {
+    const liveBtn = ev?.currentTarget || finishBtn;
+    if (liveBtn.disabled) return;
+    const cur = store.state.mockTimer;
+    if (!cur || !cur.active) return;
+    const liveBar = liveBtn.closest?.(".sh-mock-bar") || bar;
+    const liveInput = liveBar?.querySelector?.("input") || scoreInput;
+    const raw = liveInput.value.trim();
     let val = null;
     if (raw !== "") {
       val = Number(raw);
-      if (!Number.isFinite(val) || val < 0 || val > mt.fullScore) {
-        new Notice(`自评分须在 0 至 ${mt.fullScore} 分之间`);
+      if (!Number.isFinite(val) || val < 0 || val > cur.fullScore) {
+        new Notice(`自评分须在 0 至 ${cur.fullScore} 分之间`);
         return;
       }
     }
-    finishBtn.disabled = true;
-    const finalElapsed = getMockElapsedSec(mt);
+    liveBtn.disabled = true;
+    const finalElapsed = getMockElapsedSec(cur);
     let ok = false;
     try {
-      ok = await store.recordMockRun(mt.course, finalElapsed, val, mt.fullScore);
+      ok = await store.recordMockRun(cur.course, finalElapsed, val, cur.fullScore);
     } catch (_) {
       new Notice("保存模考记录失败，请稍后重试", 5000);
       ok = false;
     }
     if (!ok) {
-      finishBtn.disabled = false;
+      liveBtn.disabled = false;
       return;
     }
     uiState.mockConfirmCancel = false;
@@ -317,14 +327,14 @@ function renderMockTimerBar(store, uiState, callbacks) {
       await store.clearMockTimer();
     } catch (_) {
       new Notice("记录已保存，但清除模考计时器失败，请稍后重试", 5000);
-      finishBtn.disabled = false;
+      liveBtn.disabled = false;
     }
   });
   ctrls.appendChild(finishBtn);
 
   const cancelBtn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", "关闭");
   cancelBtn.type = "button";
-  cancelBtn.addEventListener("click", () => {
+  on(cancelBtn, "click", () => {
     uiState.mockConfirmCancel = !uiState.mockConfirmCancel;
     callbacks.rerender();
   });
@@ -338,13 +348,13 @@ function renderMockTimerBar(store, uiState, callbacks) {
     const cBtns = el("div", "sh-btn-row");
     const yesDiscard = el("button", "sh-btn sh-btn-danger sh-btn-sm", "确认放弃");
     yesDiscard.type = "button";
-    yesDiscard.addEventListener("click", async () => {
+    on(yesDiscard, "click", async () => {
       uiState.mockConfirmCancel = false;
       await store.clearMockTimer();
     });
     const keepGoing = el("button", "sh-btn sh-btn-ghost sh-btn-sm", "继续计时");
     keepGoing.type = "button";
-    keepGoing.addEventListener("click", () => {
+    on(keepGoing, "click", () => {
       uiState.mockConfirmCancel = false;
       callbacks.rerender();
     });

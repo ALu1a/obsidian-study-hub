@@ -198,8 +198,8 @@ class StudyHubShell {
     this._startQuizSeq++;
     const validTab = TABS.some(t => t.id === tabId) ? tabId : "command-center";
     this._saveCurrentScroll();
-    if (this.activeTab === "review" && validTab !== "review" && this.uiState.quiz?.active) {
-      this.uiState.quiz.active = false;
+    if (this.activeTab === "review" && validTab !== "review") {
+      if (this.uiState.quiz) this.uiState.quiz.active = false;
       this._unloadQuizChild();
     }
     this.activeTab = validTab;
@@ -452,7 +452,9 @@ class StudyHubShell {
     // 1. 持久化顶栏就地更新：零 _navEl.empty() 重建，仅更新激活态、计数与青绿底线 transform
     const inboxCount = this.store.state.opportunities.filter(o => o.status === "inbox").length;
     const todoCount = this.store.state.homeworks.todo.filter(h => !h.completed).length;
-    const kySummary = computeKaoyanSummary(this.store.state.kaoyanState, this.store.state.today);
+    const kySummary = typeof this.store.getKaoyanSummary === "function"
+      ? this.store.getKaoyanSummary()
+      : computeKaoyanSummary(this.store.state.kaoyanState, this.store.state.today);
     const kyRedCount = kySummary ? kySummary.repairQueue.redCount : 0;
 
     for (const t of TABS) {
@@ -506,6 +508,7 @@ class StudyHubShell {
       });
     } else {
       const swapView = () => {
+        if (this._destroyed || !this._bodyEl) return;
         this._bodyEl.empty();
         this._renderActiveViewInto(this._bodyEl, callbacks);
         this._renderedTab = this.activeTab;
@@ -606,7 +609,10 @@ class StudyHubCodeBlockChild extends MarkdownRenderChild {
   }
 
   onunload() {
-    this.shell.destroy();
+    if (this.shell) {
+      this.shell.destroy();
+      this.shell = null;
+    }
   }
 }
 
@@ -622,6 +628,7 @@ export default class StudyHubPlugin extends Plugin {
     this._mockTicker = null;
     this._midnightTimer = null;
     this._shells = new Set();
+    this._statusBarBaseText = "";
 
     try {
       const persisted = await this.loadData();
@@ -631,6 +638,7 @@ export default class StudyHubPlugin extends Plugin {
     } catch (_) {
       // ignore corrupted plugin data
     }
+    this._syncMockTicker();
 
     // 挖空点击委托：同时支持阅读视图 <mark> 与实时预览非光标行 .cm-highlight
     this.registerDomEvent(document, "click", (ev) => {
@@ -730,10 +738,18 @@ export default class StudyHubPlugin extends Plugin {
       if (sb) {
         this.statusBarEl = sb;
         this.statusBarEl.addClass("sh-status-bar");
-        this.statusBarEl.addEventListener("click", () => this.openHubTab("command-center"));
-        this.store.subscribe(() => this._updateStatusBar());
+        const onStatusClick = () => this.openHubTab("command-center");
+        if (typeof this.registerDomEvent === "function") {
+          this.registerDomEvent(this.statusBarEl, "click", onStatusClick);
+        } else {
+          this.statusBarEl.addEventListener("click", onStatusClick);
+        }
       }
     }
+    this.store.subscribe(() => {
+      this._syncMockTicker();
+      this._updateStatusBar(true);
+    });
 
     // 同步当前已打开复习笔记/题库页签的挖空作用域类
     this.registerEvent(this.app.workspace.on("active-leaf-change", () => this._syncClozeLeafClasses()));
@@ -762,8 +778,8 @@ export default class StudyHubPlugin extends Plugin {
       this.store.scheduleRefresh(220);
     }));
 
-    // 全局单例 1s 模考倒计时 ticker 与 60s 跨午夜刷新
-    this._mockTicker = setInterval(() => this._onMockTick(), 1000);
+    // 按需 1s 模考倒计时 ticker（仅在模考运行中启动）与 60s 跨午夜刷新
+    this._syncMockTicker();
     this._midnightTimer = setInterval(() => {
       if (this.store && this.store.state.loaded && todayYMD() !== this.store.state.today) {
         this.store.refresh();
@@ -799,9 +815,32 @@ export default class StudyHubPlugin extends Plugin {
     document.querySelectorAll("mark.sh-revealed, .cm-highlight.sh-revealed").forEach(el => el.classList.remove("sh-revealed"));
   }
 
+  _syncMockTicker() {
+    if (this._unloaded) {
+      if (this._mockTicker) {
+        clearInterval(this._mockTicker);
+        this._mockTicker = null;
+      }
+      return;
+    }
+    const mt = this.store?.state?.mockTimer;
+    const shouldRun = Boolean(mt && mt.active && mt.running);
+    if (shouldRun) {
+      if (!this._mockTicker) {
+        this._mockTicker = setInterval(() => this._onMockTick(), 1000);
+      }
+    } else if (this._mockTicker) {
+      clearInterval(this._mockTicker);
+      this._mockTicker = null;
+    }
+  }
+
   _onMockTick() {
     const mt = this.store?.state?.mockTimer;
-    if (!mt || !mt.active) return;
+    if (!mt || !mt.active) {
+      this._syncMockTicker();
+      return;
+    }
     const elapsed = getMockElapsedSec(mt);
     const remain = Math.max(0, (mt.durationSec || 0) - elapsed);
     if (remain === 0 && !mt.alertedZero) {
@@ -809,15 +848,19 @@ export default class StudyHubPlugin extends Plugin {
       new Notice(`「${mt.displayName || mt.course}」模拟考倒计时已归零（未自动交卷，请核对后手动交卷记录）`, 8000);
     }
     if (mt.running) {
-      const clockText = formatClock(remain);
-      const elapsedMinText = `已用 ${Math.floor(elapsed / 60)} 分钟`;
-      document.querySelectorAll(".sh-root [data-sh-clock]").forEach((el) => {
-        el.textContent = clockText;
-      });
-      document.querySelectorAll(".sh-root [data-sh-elapsed-min]").forEach((el) => {
-        el.textContent = elapsedMinText;
-      });
-      this._updateStatusBar();
+      if (this._shells && this._shells.size > 0) {
+        const clockText = formatClock(remain);
+        const elapsedMinText = `已用 ${Math.floor(elapsed / 60)} 分钟`;
+        document.querySelectorAll(".sh-root [data-sh-clock]").forEach((el) => {
+          el.textContent = clockText;
+        });
+        document.querySelectorAll(".sh-root [data-sh-elapsed-min]").forEach((el) => {
+          el.textContent = elapsedMinText;
+        });
+      }
+      this._updateStatusBar(false);
+    } else {
+      this._syncMockTicker();
     }
   }
 
@@ -852,6 +895,7 @@ export default class StudyHubPlugin extends Plugin {
   }
 
   async openHubTab(tabId = "command-center") {
+    if (this._unloaded) return;
     const leaves = this.app.workspace.getLeavesOfType(VIEW_TYPE_HUB);
     let leaf = leaves[0];
     if (!leaf) {
@@ -870,7 +914,7 @@ export default class StudyHubPlugin extends Plugin {
     }
   }
 
-  _updateStatusBar() {
+  _updateStatusBar(full = true) {
     if (!this.statusBarEl) return;
     const { state } = this.store;
     if (!state.loaded) return;
@@ -885,29 +929,34 @@ export default class StudyHubPlugin extends Plugin {
       mockPrefix = `${tag} ${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")} · `;
     }
 
-    const kySummary = computeKaoyanSummary(state.kaoyanState, state.today);
-    const hwCnt = state.homeworks.todo.filter(h => !h.completed).length;
-    const inboxCnt = state.opportunities.filter(o => o.status === "inbox").length;
-    const activeCnt = state.opportunities.filter(o => o.status === "active").length;
-    const clozeTag = state.clozeMode ? " · 挖空中" : "";
+    if (full || !this._statusBarBaseText) {
+      const kySummary = typeof this.store.getKaoyanSummary === "function"
+        ? this.store.getKaoyanSummary()
+        : computeKaoyanSummary(state.kaoyanState, state.today);
+      const hwCnt = state.homeworks.todo.filter(h => !h.completed).length;
+      const inboxCnt = state.opportunities.filter(o => o.status === "inbox").length;
+      const activeCnt = state.opportunities.filter(o => o.status === "active").length;
+      const clozeTag = state.clozeMode ? " · 挖空中" : "";
 
-    if (kySummary) {
-      const cw = kySummary.currentWeek;
-      const rq = kySummary.repairQueue;
-      const tot = kySummary.totals;
-      const kyPart = `28研 ${cw.week_id}`;
-      const tailPart = rq.redCount > 0
-        ? ` · 待修:${rq.redCount}`
-        : (tot.total > 0 ? ` · 绿:${tot.green}/${tot.total}` : "");
-      this.statusBarEl.setText(`${mockPrefix}${kyPart}${tailPart} · 作业:${hwCnt} · 机会:${activeCnt}/${inboxCnt}${clozeTag}`);
-      return;
+      if (kySummary) {
+        const cw = kySummary.currentWeek;
+        const rq = kySummary.repairQueue;
+        const tot = kySummary.totals;
+        const kyPart = `28研 ${cw.week_id}`;
+        const tailPart = rq.redCount > 0
+          ? ` · 待修:${rq.redCount}`
+          : (tot.total > 0 ? ` · 绿:${tot.green}/${tot.total}` : "");
+        this._statusBarBaseText = `${kyPart}${tailPart} · 作业:${hwCnt} · 机会:${activeCnt}/${inboxCnt}${clozeTag}`;
+      } else {
+        const nextExam = state.courses.find(c => c.examDate && !c.examPassed);
+        const hasScheduledExam = state.courses.some(c => Boolean(c.examDate));
+        const examPart = nextExam
+          ? `考:${diffDays(nextExam.examDate, state.today)}天`
+          : (hasScheduledExam ? "考:完" : "考:待定");
+        this._statusBarBaseText = `${examPart} · 作业:${hwCnt} · 机会:${activeCnt}/${inboxCnt}${clozeTag}`;
+      }
     }
 
-    const nextExam = state.courses.find(c => c.examDate && !c.examPassed);
-    const hasScheduledExam = state.courses.some(c => Boolean(c.examDate));
-    const examPart = nextExam
-      ? `考:${diffDays(nextExam.examDate, state.today)}天`
-      : (hasScheduledExam ? "考:完" : "考:待定");
-    this.statusBarEl.setText(`${mockPrefix}${examPart} · 作业:${hwCnt} · 机会:${activeCnt}/${inboxCnt}${clozeTag}`);
+    this.statusBarEl.setText(`${mockPrefix}${this._statusBarBaseText}`);
   }
 }

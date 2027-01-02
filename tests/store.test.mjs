@@ -987,3 +987,49 @@ test("Issue #41: active __plugin_data__ write does not block external vault refr
   await pluginWritePromise;
   assert.equal(store._pendingRefreshTimer, armedTimer, "__plugin_data__ write end must not reset pending vault refresh timer");
 });
+
+test("PR5: getKaoyanSummary memoizes across repeated calls and invalidates on kaoyanState or today change", (t) => {
+  const mock = createMockObsidianApp({});
+  const store = new StudyHubStore(mock.app);
+  t.after(() => store.dispose());
+
+  // Null state caches cleanly
+  assert.equal(store.getKaoyanSummary(), null);
+  assert.equal(store.getKaoyanSummary(), null);
+
+  const baseKaoyanState = {
+    enabled: true,
+    title: "28 考研",
+    exam_date: "2027-12-18",
+    current_week: {
+      week_id: "W01",
+      label: "第一周",
+      mode: "full",
+      checklist: [{ id: "c1", text: "高数第一章", subject: "数学", done: false }],
+    },
+    syllabus: [],
+    calendar_notes: [],
+  };
+  store.state.today = "2026-12-30";
+  store.state.kaoyanState = baseKaoyanState;
+
+  const first = store.getKaoyanSummary();
+  const second = store.getKaoyanSummary();
+  assert.ok(first);
+  assert.equal(first, second, "same kaoyanState ref + same today must return cached object reference");
+
+  // Changing today invalidates cache
+  store.state.today = "2026-12-31";
+  const afterTodayChange = store.getKaoyanSummary();
+  assert.notEqual(afterTodayChange, first, "changing today must invalidate cache");
+  assert.equal(afterTodayChange, store.getKaoyanSummary(), "subsequent call with same new today returns new cache");
+
+  // Changing kaoyanState ref invalidates cache
+  store.state.kaoyanState = {
+    ...baseKaoyanState,
+    current_week: { ...baseKaoyanState.current_week, week_id: "W02" },
+  };
+  const afterStateChange = store.getKaoyanSummary();
+  assert.notEqual(afterStateChange, afterTodayChange, "changing kaoyanState ref must invalidate cache");
+  assert.equal(afterStateChange.currentWeek.week_id, "W02");
+});
