@@ -102,3 +102,49 @@ test("removes block comments and handles nested template expressions", () => {
   assert.ok(!min.includes("block comment"));
   assert.equal(evalModule(min, "return f();"), "outer inner q");
 });
+
+test("resets and restores lexer state across template interpolations", () => {
+  const source = [
+    "function f() {",
+    "  const obj = { if: (_strings, v) => Number(v) };",
+    "  const raw = String.raw`${/a\\/\\/b/.source}`; // trailing comment",
+    "  const tagged = obj.if`${(1) / 2}` / 2;",
+    "  const nested = String.raw`${`inner-${/c\\/\\/d/.source}`}`;",
+    "  return [raw, tagged, nested];",
+    "}",
+  ].join("\n");
+
+  const min = compactModuleSource(source);
+  assert.ok(!min.includes("trailing comment"));
+  assert.deepEqual(evalModule(min, "return f();"), ["a\\/\\/b", 0.25, "inner-c\\/\\/d"]);
+});
+
+test("treats keywords after member access dots as property names without breaking decimals or spread", () => {
+  const source = String.raw`function f(flag) {
+  const obj = { return: 8, if: (x) => x * 4 };
+  const stats = { in: 6 };
+  const total = 3;
+  const foo = 10;
+  const promise = { catch: (fn) => fn() };
+  const fn = () => 12;
+  const a = obj.return / 2 + foo / 2; // drop comment
+  const b = stats.in / total;
+  const c = promise.catch(fn) / 2;
+  const d = obj.if(2) / 2;
+  const e = obj?.return / 2 + obj?.if(1) / 2;
+  const g = obj.
+    /* gap comment */
+    return / 2;
+  const h = (flag ? 1.5 : 0.5) + (flag?.5 : 2);
+  const spread = [...[1, 2]].length;
+  const re = (() => { return /a\/\/b/.source; })();
+  return [a, b, c, d, e, g, h, spread, re];
+}
+`;
+
+  const min = compactModuleSource(source);
+  assert.ok(!min.includes("drop comment"));
+  assert.ok(!min.includes("gap comment"));
+  assert.deepEqual(evalModule(min, "return f(true);"), [9, 2, 6, 4, 6, 4, 2, 2, "a\\/\\/b"]);
+  assert.deepEqual(evalModule(min, "return f(false);"), [9, 2, 6, 4, 6, 4, 2.5, 2, "a\\/\\/b"]);
+});

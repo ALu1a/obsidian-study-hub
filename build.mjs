@@ -29,6 +29,7 @@ export function compactModuleSource(src) {
   let atLineStart = true;
   let prev = "op";
   let pendingControl = false;
+  let afterDot = false;
   const parenStack = [];
   const REGEX_AFTER_KEYWORD = new Set([
     "return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw",
@@ -69,6 +70,8 @@ export function compactModuleSource(src) {
       if (c === quote || c === "\n") break;
     }
     prev = "value";
+    pendingControl = false;
+    afterDot = false;
   };
 
   const scanRegex = () => {
@@ -93,6 +96,8 @@ export function compactModuleSource(src) {
       i++;
     }
     prev = "value";
+    pendingControl = false;
+    afterDot = false;
   };
 
   const scanTemplate = () => {
@@ -112,7 +117,16 @@ export function compactModuleSource(src) {
       if (c === "$" && src[i + 1] === "{") {
         emit("${");
         i += 2;
+        const savedPrev = prev;
+        const savedPendingControl = pendingControl;
+        const savedAfterDot = afterDot;
+        prev = "op";
+        pendingControl = false;
+        afterDot = false;
         scanCode(true);
+        prev = savedPrev;
+        pendingControl = savedPendingControl;
+        afterDot = savedAfterDot;
         if (i < n && src[i] === "}") {
           emit("}");
           i++;
@@ -130,6 +144,8 @@ export function compactModuleSource(src) {
       i++;
     }
     prev = "value";
+    pendingControl = false;
+    afterDot = false;
   };
 
   const scanCode = (untilBrace) => {
@@ -172,6 +188,8 @@ export function compactModuleSource(src) {
       }
       const controlPending = pendingControl;
       pendingControl = false;
+      const isMemberAccess = afterDot;
+      afterDot = false;
       if (c === "'" || c === '"') {
         scanString(c);
         continue;
@@ -195,8 +213,13 @@ export function compactModuleSource(src) {
         while (i < n && isIdPart(src[i])) i++;
         const word = src.slice(start, i);
         emit(word);
-        pendingControl = CONTROL_KEYWORDS.has(word) || (word === "await" && controlPending);
-        prev = REGEX_AFTER_KEYWORD.has(word) ? "op" : "value";
+        if (isMemberAccess) {
+          pendingControl = false;
+          prev = "value";
+        } else {
+          pendingControl = CONTROL_KEYWORDS.has(word) || (word === "await" && controlPending);
+          prev = REGEX_AFTER_KEYWORD.has(word) ? "op" : "value";
+        }
         continue;
       }
       if (c >= "0" && c <= "9") {
@@ -244,6 +267,26 @@ export function compactModuleSource(src) {
         emit(c);
         i++;
         prev = "value";
+        continue;
+      }
+      if (c === "?" && src[i + 1] === "." && !(src[i + 2] >= "0" && src[i + 2] <= "9")) {
+        emit("?.");
+        i += 2;
+        prev = "op";
+        afterDot = true;
+        continue;
+      }
+      if (c === "." && src[i + 1] === "." && src[i + 2] === ".") {
+        emit("...");
+        i += 3;
+        prev = "op";
+        continue;
+      }
+      if (c === ".") {
+        emit(".");
+        i++;
+        prev = "op";
+        afterDot = true;
         continue;
       }
       emit(c);

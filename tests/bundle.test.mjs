@@ -323,6 +323,16 @@ function createBundleElement(tag = "div") {
       children.push(child);
       return child;
     },
+    insertBefore(child, ref) {
+      if (!child) return child;
+      if (ref == null) return node.appendChild(child);
+      if (child === ref) return child;
+      if (child.parentNode) child.parentNode.removeChild?.(child);
+      const refIndex = children.indexOf(ref);
+      child.parentNode = node;
+      children.splice(refIndex === -1 ? children.length : refIndex, 0, child);
+      return child;
+    },
     removeChild(child) {
       const index = children.indexOf(child);
       if (index !== -1) {
