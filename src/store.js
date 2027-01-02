@@ -63,6 +63,58 @@ function normalizeStudyProgress(data) {
   return { schema_version: 1, ...base, questions, mockRuns };
 }
 
+function sameReports(a, b) {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.path !== y.path ||
+      x.name !== y.name ||
+      x.qualified !== y.qualified ||
+      x.conditional !== y.conditional ||
+      x.runMode !== y.runMode
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameCourses(a, b) {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.course !== y.course ||
+      x.displayName !== y.displayName ||
+      x.archivePath !== y.archivePath ||
+      x.examDate !== y.examDate ||
+      x.examTime !== y.examTime ||
+      x.examRoom !== y.examRoom ||
+      x.examType !== y.examType ||
+      x.textbookPath !== y.textbookPath ||
+      x.summaryPath !== y.summaryPath ||
+      x.questionBankPath !== y.questionBankPath ||
+      x.mockExamPath !== y.mockExamPath ||
+      x.pendingHwCount !== y.pendingHwCount ||
+      x.examPassed !== y.examPassed ||
+      x.canArchive !== y.canArchive ||
+      x.qStats.total !== y.qStats.total ||
+      x.qStats.must !== y.qStats.must ||
+      x.qStats.mastered !== y.qStats.mastered ||
+      x.qStats.fuzzy !== y.qStats.fuzzy ||
+      x.qStats.wrong !== y.qStats.wrong
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function undoTidyInMd(markdown, movedItems) {
   if (!Array.isArray(movedItems) || !movedItems.length) return { changed: false, content: markdown };
   const { meta, lines } = splitCleanLines(markdown);
@@ -114,11 +166,18 @@ export class StudyHubStore {
     this.mockCache = new Map();     // path -> { mtime, meta }
     this._writeQueues = new Map();  // path -> Promise
     this._writingPaths = new Map(); // path -> { count, lastWriteAt }
+    this._vaultWriteSeq = 0;        // bumped when a non-plugin-data write finishes
     this._refreshGen = 0;
     this._disposed = false;
     this._pendingExternalRefresh = false;
     this._pendingRefreshTimer = null;
     this._notifiedReadErrors = new Set();
+    this._questionCacheVersion = 0;      // bumped on every getQuestionsForCourse cache fill
+    this._committedQuestionVersion = 0;  // last version published by a committed refresh()
+    this._jsonCache = new Map();       // path -> { raw, data }
+    this._sourceSnapshots = new Map(); // source id -> { key, value }
+    this._coursesSnapshot = null;      // { courses }
+    this._reportsSnapshot = null;      // { reports, archivedReports }
     this.state = {
       loaded: false,
       today: todayYMD(),
@@ -162,9 +221,11 @@ export class StudyHubStore {
   }
 
   _recordReadError(path, errMsg) {
+    const message = errMsg || "读取失败";
+    if (this.state.readFailedPaths[path] === message) return;
     this.state.readFailedPaths = {
       ...this.state.readFailedPaths,
-      [path]: errMsg || "读取失败",
+      [path]: message,
     };
     if (!this._notifiedReadErrors.has(path)) {
       this._notifiedReadErrors.add(path);
@@ -287,6 +348,7 @@ export class StudyHubStore {
       count: Math.max(0, prev.count - 1),
       lastWriteAt: Date.now(),
     });
+    if (path !== "__plugin_data__") this._vaultWriteSeq++;
     if (
       path !== "__plugin_data__" &&
       !this._disposed &&
@@ -349,18 +411,34 @@ export class StudyHubStore {
     try {
       const adapter = this.app.vault.adapter;
       if (!(await adapter.exists(path))) {
+        this._jsonCache.delete(path);
         return { status: "missing" };
       }
-      const raw = await adapter.read(path);
-      const data = JSON.parse(String(raw || "").replace(/^\uFEFF/, ""));
+      const raw = String((await adapter.read(path)) || "").replace(/^\uFEFF/, "");
+      const cached = this._jsonCache.get(path);
+      if (cached && cached.raw === raw) {
+        return { status: "ok", data: cached.data, raw };
+      }
+      const data = JSON.parse(raw);
       if (data === null || typeof data !== "object" || Array.isArray(data)) {
+        this._jsonCache.delete(path);
         return { status: "error", error: "JSON 顶层必须为对象" };
       }
-      return { status: "ok", data };
+      this._jsonCache.set(path, { raw, data });
+      return { status: "ok", data, raw };
     } catch (e) {
       console.warn("[study-hub] readJson failed:", path, e);
       return { status: "error", error: e?.message || String(e) };
     }
+  }
+
+  _stableValue(id, key, build) {
+    // Same source key (raw content or missing) -> rebuild nothing, return the parsed snapshot.
+    const cached = this._sourceSnapshots.get(id);
+    if (cached && cached.key === key) return cached.value;
+    const value = build();
+    this._sourceSnapshots.set(id, { key, value });
+    return value;
   }
 
   async _ensureParentDir(path) {
@@ -453,19 +531,44 @@ export class StudyHubStore {
 
   async refresh() {
     const gen = ++this._refreshGen;
+    const writeSeq = this._vaultWriteSeq;
     const today = todayYMD();
+    const prev = {
+      loaded: this.state.loaded,
+      today: this.state.today,
+      homeworks: this.state.homeworks,
+      hwLoadError: this.state.hwLoadError,
+      studyProgress: this.state.studyProgress,
+      opportunities: this.state.opportunities,
+      preferences: this.state.preferences,
+      profileSnapshot: this.state.profileSnapshot,
+      insights: this.state.insights,
+      kaoyanState: this.state.kaoyanState,
+      courses: this.state.courses,
+      reports: this.state.reports,
+      archivedReports: this.state.archivedReports,
+      readFailedPaths: this.state.readFailedPaths,
+    };
     const [hwRes, spRes, oppRes, kyRes] = await Promise.all([
       this._loadHomeworks(false),
       this._loadStudyProgress(false),
       this._loadOpportunityData(false),
       this._loadKaoyanData(false),
     ]);
-    if (gen !== this._refreshGen) return false;
+    if (gen !== this._refreshGen || writeSeq !== this._vaultWriteSeq) return false;
+
+    const courseRes = await this._computeCourses({
+      homeworks: hwRes.homeworks,
+      studyProgress: spRes.studyProgress,
+      hwLoadError: hwRes.hwLoadError,
+    });
+    if (gen !== this._refreshGen || writeSeq !== this._vaultWriteSeq) return false;
 
     this._applyReadErrorChanges(hwRes);
     this._applyReadErrorChanges(spRes);
     this._applyReadErrorChanges(oppRes);
     this._applyReadErrorChanges(kyRes);
+    this._applyReadErrorChanges(courseRes);
 
     this.state.today = today;
     this.state.homeworks = hwRes.homeworks;
@@ -476,15 +579,30 @@ export class StudyHubStore {
     this.state.profileSnapshot = oppRes.profileSnapshot;
     this.state.insights = oppRes.insights;
     this.state.kaoyanState = kyRes.kaoyanState;
-
-    const courseRes = await this._computeCourses();
-    if (gen !== this._refreshGen) return false;
-
-    this._applyReadErrorChanges(courseRes);
     this.state.courses = courseRes.courses;
     this._loadReportsList();
     this.state.loaded = true;
-    this.emit();
+    const questionCacheChanged = this._questionCacheVersion !== this._committedQuestionVersion;
+    this._committedQuestionVersion = this._questionCacheVersion;
+    // Unchanged sources reuse their previous snapshots, so reference equality means
+    // no tracked state changed and mounted views need no re-render.
+    const changed =
+      !prev.loaded ||
+      prev.today !== this.state.today ||
+      prev.homeworks !== this.state.homeworks ||
+      prev.hwLoadError !== this.state.hwLoadError ||
+      prev.studyProgress !== this.state.studyProgress ||
+      prev.opportunities !== this.state.opportunities ||
+      prev.preferences !== this.state.preferences ||
+      prev.profileSnapshot !== this.state.profileSnapshot ||
+      prev.insights !== this.state.insights ||
+      prev.kaoyanState !== this.state.kaoyanState ||
+      prev.courses !== this.state.courses ||
+      prev.reports !== this.state.reports ||
+      prev.archivedReports !== this.state.archivedReports ||
+      prev.readFailedPaths !== this.state.readFailedPaths ||
+      questionCacheChanged;
+    if (changed) this.emit();
     return true;
   }
 
@@ -494,12 +612,11 @@ export class StudyHubStore {
     const errors = [];
 
     let kaoyanState = this.state.kaoyanState;
-    if (res.status === "ok") {
+    if (res.status === "ok" || res.status === "missing") {
       cleared.push(PATHS.kaoyanStateFile);
-      kaoyanState = normalizeKaoyanState(res.data);
-    } else if (res.status === "missing") {
-      cleared.push(PATHS.kaoyanStateFile);
-      kaoyanState = null;
+      kaoyanState = this._stableValue("kaoyanState", res.status === "ok" ? res.raw : null, () =>
+        res.status === "ok" ? normalizeKaoyanState(res.data) : null
+      );
     } else {
       errors.push({ path: PATHS.kaoyanStateFile, error: res.error });
     }
@@ -514,27 +631,33 @@ export class StudyHubStore {
   async _loadHomeworks(commit = true) {
     const f = this.app.vault.getAbstractFileByPath(PATHS.hwIndex);
     if (!f || typeof f.stat === "undefined") {
-      const empty = { todo: [], done: [] };
+      const snap = this._stableValue("homeworks", null, () => ({
+        homeworks: { todo: [], done: [] },
+        hwLoadError: true,
+      }));
       const cleared = [PATHS.hwIndex];
       const errors = [];
       if (commit) {
         this._clearReadError(PATHS.hwIndex);
-        this.state.homeworks = empty;
+        this.state.homeworks = snap.homeworks;
         this.state.hwLoadError = true;
       }
-      return { homeworks: empty, hwLoadError: true, cleared, errors };
+      return { homeworks: snap.homeworks, hwLoadError: true, cleared, errors };
     }
     try {
       const md = await this.app.vault.cachedRead(f);
-      const parsed = parseHomeworkIndex(md);
+      const snap = this._stableValue("homeworks", md, () => ({
+        homeworks: parseHomeworkIndex(md),
+        hwLoadError: false,
+      }));
       const cleared = [PATHS.hwIndex];
       const errors = [];
       if (commit) {
         this._clearReadError(PATHS.hwIndex);
-        this.state.homeworks = parsed;
+        this.state.homeworks = snap.homeworks;
         this.state.hwLoadError = false;
       }
-      return { homeworks: parsed, hwLoadError: false, cleared, errors };
+      return { homeworks: snap.homeworks, hwLoadError: false, cleared, errors };
     } catch (e) {
       console.warn("[study-hub] loadHomeworks failed:", e);
       const errMsg = e?.message || String(e);
@@ -550,8 +673,10 @@ export class StudyHubStore {
 
   async _loadStudyProgress(commit = true) {
     const res = await this._readJson(PATHS.studyProgressFile);
-    if (res.status === "ok") {
-      const data = normalizeStudyProgress(res.data);
+    if (res.status === "ok" || res.status === "missing") {
+      const data = this._stableValue("studyProgress", res.status === "ok" ? res.raw : null, () =>
+        res.status === "ok" ? normalizeStudyProgress(res.data) : createEmptyProgress()
+      );
       const cleared = [PATHS.studyProgressFile];
       const errors = [];
       if (commit) {
@@ -559,16 +684,6 @@ export class StudyHubStore {
         this.state.studyProgress = data;
       }
       return { studyProgress: data, cleared, errors };
-    }
-    if (res.status === "missing") {
-      const empty = createEmptyProgress();
-      const cleared = [PATHS.studyProgressFile];
-      const errors = [];
-      if (commit) {
-        this._clearReadError(PATHS.studyProgressFile);
-        this.state.studyProgress = empty;
-      }
-      return { studyProgress: empty, cleared, errors };
     }
     const cleared = [];
     const errors = [{ path: PATHS.studyProgressFile, error: res.error }];
@@ -589,16 +704,14 @@ export class StudyHubStore {
     const cleared = [];
     const errors = [];
     const resolveRead = (res, filePath, currentVal, onOk, onMissing) => {
-      if (res.status === "ok") {
-        cleared.push(filePath);
-        return onOk(res.data);
+      if (res.status === "error") {
+        errors.push({ path: filePath, error: res.error });
+        return currentVal;
       }
-      if (res.status === "missing") {
-        cleared.push(filePath);
-        return onMissing();
-      }
-      errors.push({ path: filePath, error: res.error });
-      return currentVal;
+      cleared.push(filePath);
+      return this._stableValue(`read:${filePath}`, res.status === "ok" ? res.raw : null, () =>
+        res.status === "ok" ? onOk(res.data) : onMissing()
+      );
     };
 
     const opportunities = resolveRead(
@@ -648,17 +761,32 @@ export class StudyHubStore {
     }
     recent.sort((a, b) => b.name.localeCompare(a.name));
     archived.sort((a, b) => b.name.localeCompare(a.name));
+    const snapshot = this._reportsSnapshot;
+    if (
+      snapshot &&
+      sameReports(snapshot.reports, recent) &&
+      sameReports(snapshot.archivedReports, archived)
+    ) {
+      this.state.reports = snapshot.reports;
+      this.state.archivedReports = snapshot.archivedReports;
+      return;
+    }
+    this._reportsSnapshot = { reports: recent, archivedReports: archived };
     this.state.reports = recent;
     this.state.archivedReports = archived;
   }
 
-  async _computeCourses() {
+  async _computeCourses({
+    homeworks = this.state.homeworks,
+    studyProgress = this.state.studyProgress,
+    hwLoadError = this.state.hwLoadError,
+  } = {}) {
     const files = this.app.vault.getMarkdownFiles();
     const courseFiles = files.filter(
       f => /^复习\/[^/]+\/00_课程档案\.md$/.test(f.path) && !f.path.startsWith("复习/归档/")
     );
-    const hwTodo = this.state.homeworks.todo || [];
-    const progressMap = this.state.studyProgress.questions || {};
+    const hwTodo = homeworks.todo || [];
+    const progressMap = studyProgress.questions || {};
 
     const courses = [];
     const cleared = [];
@@ -705,7 +833,7 @@ export class StudyHubStore {
       const pendingHwCount = hwTodo.filter(
         h => !h.completed && matchHomeworkCourse(h.course, { courseKey, displayName })
       ).length;
-      const canArchive = !this.state.hwLoadError && examPassed && pendingHwCount === 0;
+      const canArchive = !hwLoadError && examPassed && pendingHwCount === 0;
 
       courses.push({
         course: courseKey,
@@ -731,6 +859,11 @@ export class StudyHubStore {
         (a.examDate || "9999-99-99").localeCompare(b.examDate || "9999-99-99") ||
         a.course.localeCompare(b.course)
     );
+    const snapshot = this._coursesSnapshot;
+    if (snapshot && sameCourses(snapshot.courses, courses)) {
+      return { courses: snapshot.courses, cleared, errors };
+    }
+    this._coursesSnapshot = { courses };
     return { courses, cleared, errors };
   }
 
@@ -749,6 +882,7 @@ export class StudyHubStore {
     const md = await this.app.vault.cachedRead(f);
     const questions = parseQuestionBank(md, courseName);
     this.questionCache.set(path, { mtime, questions });
+    this._questionCacheVersion++;
     return questions;
   }
 
