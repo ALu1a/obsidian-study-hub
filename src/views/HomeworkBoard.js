@@ -347,10 +347,10 @@ export function renderHomeworkBoard(container, store, uiState, callbacks) {
   }
   chips.appendChild(el("span", "sh-pill sh-pill-pine", `已完成 ${doneAll.length} 项`));
 
-  const dated = activeTodo.filter(x => x.due).sort((a, b) => a.due.localeCompare(b.due));
+  const dated = activeTodo.filter(x => x.due && daysFromToday(x.due) !== null).sort((a, b) => a.due.localeCompare(b.due));
   if (dated.length) {
     const left = daysFromToday(dated[0].due);
-    const tag = left < 0 ? `已逾期 ${-left} 天` : left === 0 ? "今日截止" : left === 1 ? "明日截止" : `剩 ${left} 天`;
+    const tag = left === null ? "日期待核" : left < 0 ? `已逾期 ${-left} 天` : left === 0 ? "今日截止" : left === 1 ? "明日截止" : `剩 ${left} 天`;
     chips.appendChild(el("span", "sh-pill sh-pill-cinnabar", `最近截止：${dated[0].due.slice(5)}（${tag}）`));
   }
   rTop.appendChild(chips);
@@ -360,7 +360,13 @@ export function renderHomeworkBoard(container, store, uiState, callbacks) {
   if (misplaced.length > 0) {
     const tidyBtn = el("button", "sh-btn sh-btn-pine sh-btn-sm", `${ICONS.archive(13)}<span>一键整理（${misplaced.length}）</span>`);
     tidyBtn.type = "button";
-    on(tidyBtn, "click", () => store.tidyCompletedHomeworks());
+    on(tidyBtn, "click", async () => {
+      try {
+        await store.tidyCompletedHomeworks();
+      } catch (e) {
+        store._notify?.(`整理失败：${e?.message || e}`, 4500);
+      }
+    });
     rulerRight.appendChild(tidyBtn);
   }
   rulerRight.appendChild(el("span", "sh-muted-tag", "·"));
@@ -418,7 +424,10 @@ export function renderHomeworkBoard(container, store, uiState, callbacks) {
     list = list.filter(x => x.course === uiState.hwCourse);
   }
   if (uiState.hwFilter === "urgent") {
-    list = list.filter(x => x.due && daysFromToday(x.due) <= 3);
+    list = list.filter(x => {
+      const left = daysFromToday(x.due);
+      return left !== null && left <= 3;
+    });
   }
   list.sort((a, b) => (a.due || "9999").localeCompare(b.due || "9999"));
 
@@ -548,7 +557,7 @@ function renderHwItem(hw, daysFromToday, rowEntries) {
   const badges = cursor;
   if (hw.due) {
     const tone = left !== null && left <= 2 ? "cinnabar" : "ochre";
-    const tag = left < 0 ? `逾期 ${-left} 天` : left === 0 ? "今日截止" : left === 1 ? "明日截止" : `剩 ${left} 天`;
+    const tag = left === null ? "日期待核" : left < 0 ? `逾期 ${-left} 天` : left === 0 ? "今日截止" : left === 1 ? "明日截止" : `剩 ${left} 天`;
     badges.appendChild(newHwPill(cache, tone, `${hw.due} · ${tag}`));
   }
   for (const b of hw.badges) {
@@ -608,13 +617,19 @@ function renderQuickAddForm(store, uiState, callbacks) {
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const fd = new FormData(form);
-    const ok = await store.addHomework({
-      course: String(fd.get("course") || ""),
-      title: String(fd.get("title") || ""),
-      due: String(fd.get("due") || ""),
-      note: String(fd.get("note") || ""),
-      linkPath: String(fd.get("linkPath") || ""),
-    });
+    let ok = false;
+    try {
+      ok = await store.addHomework({
+        course: String(fd.get("course") || ""),
+        title: String(fd.get("title") || ""),
+        due: String(fd.get("due") || ""),
+        note: String(fd.get("note") || ""),
+        linkPath: String(fd.get("linkPath") || ""),
+      });
+    } catch (e) {
+      ok = false;
+      store._notify?.(`新增作业失败：${e?.message || e}`, 4500);
+    }
     if (ok) {
       uiState.hwDraft = { course: "", title: "", due: "", note: "", linkPath: "" };
       uiState.hwAddOpen = false;

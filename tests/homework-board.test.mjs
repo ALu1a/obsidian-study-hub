@@ -667,3 +667,195 @@ test("delegated actions resolve rows across grouped sections and urgent filter k
     assert.doesNotMatch(urgentRows[0].textContent, /习题一/);
   });
 });
+
+test("Issue #61: tidy button catches rejected write and notifies user", async () => {
+  await withFakeDom(async () => {
+    const md = [
+      "## 待完成",
+      "- [x] **高等数学｜习题二**（已做完未移走） 📅 2026-12-28",
+      "",
+      "## 已完成",
+    ].join("\n");
+
+    const notifications = [];
+    const store = {
+      state: makeHwState(md),
+      openFile() {},
+      _notify(msg, duration) {
+        notifications.push({ msg, duration });
+      },
+      tidyCompletedHomeworks() {
+        return Promise.reject(new Error("vault write failed"));
+      },
+    };
+
+    const container = createFakeElement("div");
+    renderHomeworkBoard(container, store, {}, { rerender() {} });
+
+    const tidyBtn = container.querySelector(".sh-hw-ruler").querySelector(".sh-btn-pine");
+    assert.ok(tidyBtn);
+    await tidyBtn.dispatch("click");
+    await flushMicrotasks();
+
+    assert.equal(notifications.length, 1);
+    assert.match(notifications[0].msg, /整理失败：vault write failed/);
+    assert.equal(notifications[0].duration, 4500);
+  });
+});
+
+test("Issue #61: quick-add form catches rejected write, notifies user, and preserves draft", async () => {
+  const prevFormData = globalThis.FormData;
+  globalThis.FormData = class FakeFormData {
+    constructor(form) {
+      this._form = form;
+    }
+    get(name) {
+      return this._form.querySelector(`[name="${name}"]`)?.value ?? "";
+    }
+  };
+
+  try {
+    await withFakeDom(async () => {
+      const md = ["## 待完成", "", "## 已完成"].join("\n");
+      const notifications = [];
+      let rerenderCount = 0;
+      let mode = "reject";
+      const store = {
+        state: makeHwState(md),
+        openFile() {},
+        _notify(msg, duration) {
+          notifications.push({ msg, duration });
+        },
+        addHomework() {
+          if (mode === "reject") return Promise.reject(new Error("disk full"));
+          return Promise.resolve(false);
+        },
+      };
+
+      const draft = {
+        course: "数据结构",
+        title: "实验五",
+        due: "2027-01-05",
+        note: "待提交",
+        linkPath: "数据结构/实验五.md",
+      };
+      const prevCreateElement = globalThis.document.createElement;
+      globalThis.document.createElement = (tag) => {
+        const node = prevCreateElement(tag);
+        if (String(tag).toLowerCase() === "form") {
+          const origInnerHTML = Object.getOwnPropertyDescriptor(node, "innerHTML");
+          Object.defineProperty(node, "innerHTML", {
+            configurable: true,
+            get: () => origInnerHTML.get.call(node),
+            set: (val) => {
+              origInnerHTML.set.call(node, val);
+              const names = [...String(val).matchAll(/<input[^>]*\bname="([^"]+)"/g)].map(m => m[1]);
+              for (const name of names) {
+                const inp = prevCreateElement("input");
+                inp.setAttribute("name", name);
+                node.appendChild(inp);
+              }
+            },
+          });
+        }
+        return node;
+      };
+
+      const uiState = { hwAddOpen: true, hwDraft: { ...draft } };
+      const container = createFakeElement("div");
+      renderHomeworkBoard(container, store, uiState, {
+        rerender() {
+          rerenderCount += 1;
+        },
+      });
+
+      const form = container.querySelector("form.sh-form");
+      assert.ok(form);
+      assert.equal(form.querySelectorAll("input").length, 5);
+
+      await form.dispatch("submit");
+      await flushMicrotasks();
+
+      assert.equal(notifications.length, 1);
+      assert.match(notifications[0].msg, /新增作业失败：disk full/);
+      assert.equal(notifications[0].duration, 4500);
+      assert.equal(uiState.hwAddOpen, true);
+      assert.deepEqual(uiState.hwDraft, draft);
+      assert.equal(rerenderCount, 0);
+
+      // Returning false without rejecting should not trigger duplicate failure toast from the view
+      mode = "false";
+      await form.dispatch("submit");
+      await flushMicrotasks();
+      assert.equal(notifications.length, 1);
+      assert.equal(uiState.hwAddOpen, true);
+      assert.deepEqual(uiState.hwDraft, draft);
+      assert.equal(rerenderCount, 0);
+    });
+  } finally {
+    if (prevFormData === undefined) {
+      delete globalThis.FormData;
+    } else {
+      globalThis.FormData = prevFormData;
+    }
+  }
+});
+
+test("Issue #65: invalid due dates render as 日期待核 and are excluded from urgent and nearest deadline", async () => {
+  await withFakeDom(async () => {
+    const md = [
+      "## 待完成",
+      "- [ ] **高等数学｜无效日期作业** 📅 2026-02-30",
+      "- [ ] **数据结构｜有效日期作业** 📅 2027-01-02",
+      "",
+      "## 已完成",
+    ].join("\n");
+
+    const store = {
+      state: makeHwState(md, "2026-12-30"),
+      openFile() {},
+      tidyCompletedHomeworks() {},
+      async toggleHomework() { return true; },
+    };
+
+    const allView = createFakeElement("div");
+    renderHomeworkBoard(allView, store, { hwFilter: "all" }, { rerender() {} });
+
+    assert.doesNotMatch(allView.textContent, /剩 null 天/);
+    assert.doesNotMatch(allView.textContent, /null 天/);
+
+    const rulerText = allView.querySelector(".sh-hw-ruler").textContent;
+    assert.match(rulerText, /最近截止：01-02（剩 3 天）/);
+    assert.doesNotMatch(rulerText, /02-30/);
+
+    const rows = allView.querySelectorAll(".sh-hw-row");
+    assert.equal(rows.length, 2);
+    const invalidRow = rows.find(r => r.textContent.includes("无效日期作业"));
+    assert.ok(invalidRow);
+    assert.match(invalidRow.textContent, /2026-02-30 · 日期待核/);
+    const invalidDuePill = invalidRow.querySelectorAll(".sh-pill").find(p => p.textContent.includes("2026-02-30"));
+    assert.ok(invalidDuePill);
+    assert.equal(invalidDuePill.classList.contains("sh-pill-cinnabar"), false);
+    assert.equal(invalidDuePill.classList.contains("sh-pill-ochre"), true);
+
+    const urgentView = createFakeElement("div");
+    renderHomeworkBoard(urgentView, store, { hwFilter: "urgent" }, { rerender() {} });
+    const urgentRows = urgentView.querySelectorAll(".sh-hw-row");
+    assert.equal(urgentRows.length, 1);
+    assert.match(urgentRows[0].textContent, /有效日期作业/);
+    assert.doesNotMatch(urgentRows[0].textContent, /无效日期作业/);
+
+    // Only invalid due date: no nearest-deadline pill and no "剩 null 天"
+    const onlyInvalidStore = {
+      state: makeHwState("## 待完成\n- [ ] **物理｜待核日期** 📅 2026-02-30\n\n## 已完成", "2026-12-30"),
+      openFile() {},
+      tidyCompletedHomeworks() {},
+      async toggleHomework() { return true; },
+    };
+    const onlyInvalidView = createFakeElement("div");
+    renderHomeworkBoard(onlyInvalidView, onlyInvalidStore, { hwFilter: "all" }, { rerender() {} });
+    assert.doesNotMatch(onlyInvalidView.textContent, /最近截止/);
+    assert.doesNotMatch(onlyInvalidView.textContent, /剩 null 天/);
+    assert.match(onlyInvalidView.textContent, /2026-02-30 · 日期待核/);
+  });
+});
