@@ -145,7 +145,6 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
   --sh-border-hover: #BEB9AA;
   --sh-shadow-card: 0 1px 2px rgba(28, 27, 24, 0.04);
   --sh-shadow-elevated: 0 6px 20px rgba(28, 27, 24, 0.08);
-  --sh-scroll-shadow: rgba(28, 27, 24, 0.07);
 
   /* 四阶墨色（Flexoki 暖炭墨，浅色均通过 WCAG AA/AAA） */
   --sh-ink-1: #1C1B18;
@@ -169,8 +168,6 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
 
   /* 极危红灯（浅色深胭脂 10.14:1；暗色极性反转为高亮珊瑚红） */
   --sh-deepred: #781D24;
-  --sh-deepred-bg: rgba(120, 29, 36, 0.08);
-  --sh-deepred-bg-hover: rgba(120, 29, 36, 0.14);
 
   --sh-ochre: var(--paper-ochre, #945410);
   --sh-ochre-bg: rgba(148, 84, 16, 0.08);
@@ -196,24 +193,10 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
   --sh-fs-meta: 12px;
 
   /* 桥接宿主 04-paper-motion.css 动效令牌 */
-  --sh-dur-instant: var(--dur-instant, 0ms);
   --sh-dur-fast: var(--dur-press, 130ms);
   --sh-dur-base: var(--dur-micro, 160ms);
   --sh-dur-slow: var(--dur-ui, 220ms);
   --sh-ease-out: var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-  --sh-ease-soft: var(--ease-in-out-soft, cubic-bezier(0.65, 0, 0.35, 1));
-
-  /* 内部语义别名 */
-  --sh-canvas: var(--sh-bg-canvas);
-  --sh-surface: var(--sh-bg-surface);
-  --sh-card: var(--sh-bg-subtle);
-  --sh-card-hover: var(--sh-bg-subtle-hover);
-  --sh-ink: var(--sh-ink-1);
-  --sh-muted: var(--sh-ink-3);
-  --sh-border: var(--sh-border-subtle);
-  --sh-border-soft: var(--sh-border-hairline);
-  --sh-kaoyan: var(--sh-accent);
-  --sh-kaoyan-bg: var(--sh-accent-bg);
 
   font-family: var(--sh-font-sans);
   font-size: var(--sh-fs-body);
@@ -257,7 +240,6 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
   --sh-border-hover: #524E45;
   --sh-shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.04);
   --sh-shadow-elevated: 0 8px 24px rgba(0, 0, 0, 0.35);
-  --sh-scroll-shadow: rgba(0, 0, 0, 0.30);
 
   --sh-ink-1: #ECEAE2;
   --sh-ink-2: #B7B3A8;
@@ -277,8 +259,6 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
   --sh-cinnabar-bg-hover: rgba(240, 138, 126, 0.18);
 
   --sh-deepred: #F28B82;
-  --sh-deepred-bg: rgba(242, 139, 130, 0.10);
-  --sh-deepred-bg-hover: rgba(242, 139, 130, 0.18);
 
   --sh-ochre: var(--paper-ochre, #E3B066);
   --sh-ochre-bg: rgba(227, 176, 102, 0.10);
@@ -676,40 +656,6 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
   gap: 16px;
 }
 
-.sh-masthead {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.sh-eyebrow {
-  font-size: var(--sh-fs-meta);
-  color: var(--sh-ink-3);
-  letter-spacing: 0.01em;
-}
-
-.markdown-rendered .sh-root h2.sh-title,
-.sh-title {
-  margin: 2px 0 0 !important;
-  font-family: var(--sh-font-serif);
-  font-size: var(--sh-fs-title) !important;
-  font-weight: 600;
-  color: var(--sh-ink-1);
-  border: none !important;
-  padding: 0 !important;
-  line-height: 1.3;
-  text-wrap: balance;
-}
-
-.sh-masthead-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
 /* ==========================================================================
  * 6. L1 主纸面卡片、克制按钮与「胶囊去框令」（Dot + Ink）
  * ========================================================================== */
@@ -896,23 +842,19 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
 }
 
 .sh-pill-cinnabar,
-.sh-pill-deepred,
 .sh-pill-indigo,
 .sh-pill-ochre,
 .sh-pill-pine,
-.sh-pill-accent,
-.sh-pill-kaoyan {
+.sh-pill-accent {
   border: none;
   padding: 2px 7px;
 }
 
 .sh-pill-cinnabar::before,
-.sh-pill-deepred::before,
 .sh-pill-indigo::before,
 .sh-pill-ochre::before,
 .sh-pill-pine::before,
-.sh-pill-accent::before,
-.sh-pill-kaoyan::before {
+.sh-pill-accent::before {
   content: "";
   width: 6px;
   height: 6px;
@@ -926,18 +868,6 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
 }
 .sh-pill-cinnabar::before {
   background: var(--sh-cinnabar);
-}
-
-/* 极危红灯：双环实心圆点，色觉障碍友好 */
-.sh-pill-deepred {
-  background: var(--sh-deepred-bg);
-  color: var(--sh-deepred);
-  font-weight: 600;
-}
-.sh-pill-deepred::before {
-  background: var(--sh-deepred);
-  box-shadow: 0 0 0 1.5px var(--sh-bg-surface), 0 0 0 2.75px var(--sh-deepred);
-  margin-inline: 2px;
 }
 
 .sh-pill-indigo {
@@ -964,13 +894,11 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
   background: var(--sh-pine);
 }
 
-.sh-pill-accent,
-.sh-pill-kaoyan {
+.sh-pill-accent {
   background: var(--sh-accent-bg);
   color: var(--sh-accent-ink);
 }
-.sh-pill-accent::before,
-.sh-pill-kaoyan::before {
+.sh-pill-accent::before {
   background: var(--sh-accent);
 }
 
@@ -1065,16 +993,12 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
 .sh-metric-dot-cinnabar,
 .sh-status-dot-cinnabar { background: var(--sh-cinnabar); }
 .sh-metric-dot-ochre { background: var(--sh-ochre); }
-.sh-metric-dot-pine { background: var(--sh-pine); }
-.sh-metric-dot-indigo { background: var(--sh-indigo); }
-.sh-metric-dot-accent { background: var(--sh-accent); }
 
 .sh-tone-cinnabar .sh-kpi-val { color: var(--sh-cinnabar); }
 .sh-tone-indigo .sh-kpi-val { color: var(--sh-indigo); }
 .sh-tone-ochre .sh-kpi-val { color: var(--sh-ochre); }
 .sh-tone-pine .sh-kpi-val { color: var(--sh-pine); }
-.sh-tone-accent .sh-kpi-val,
-.sh-tone-kaoyan .sh-kpi-val { color: var(--sh-accent-ink); }
+.sh-tone-accent .sh-kpi-val { color: var(--sh-accent-ink); }
 .sh-tone-text-cinnabar { color: var(--sh-cinnabar); }
 
 /* 总指挥台主焦卡 & 静默辅助行 */
@@ -1384,9 +1308,7 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
 .sh-dot-cinnabar::before { background: var(--sh-cinnabar); }
 .sh-dot-indigo::before { background: var(--sh-indigo); }
 .sh-dot-ochre::before { background: var(--sh-ochre); }
-.sh-dot-accent::before,
-.sh-dot-kaoyan::before { background: var(--sh-accent); }
-.sh-dot-pine::before { background: var(--sh-pine); }
+.sh-dot-accent::before { background: var(--sh-accent); }
 
 .sh-cal-grid-wrap {
   overflow-x: hidden;
@@ -1635,14 +1557,6 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
 .sh-ky-hero {
   border-color: var(--sh-border-hairline);
   background: var(--sh-bg-surface);
-}
-
-.sh-ky-control-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
 }
 
 .sh-ky-note-banner {
@@ -1915,22 +1829,6 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
 .sh-ky-lamp-pine { background: var(--sh-pine); }
 .sh-ky-lamp-muted { background: var(--sh-ink-4); }
 
-.sh-ky-paper-ref {
-  font-family: var(--sh-font-mono);
-  font-size: var(--sh-fs-meta);
-  padding: 1px 6px;
-  border-radius: 4px;
-  border: none;
-  background: var(--sh-bg-subtle);
-  color: var(--sh-ink-2);
-}
-
-.sh-ky-queue-group {
-  display: flex;
-  flex-direction: column;
-  margin-top: 4px;
-}
-
 .sh-ky-compact-guard {
   padding-top: 10px;
   padding-bottom: 10px;
@@ -2020,13 +1918,6 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
 /* ==========================================================================
  * 11. 双栏执行区、列表行与透明全覆日期芯片（Electron + iOS 双稳）
  * ========================================================================== */
-.sh-split {
-  display: grid;
-  grid-template-columns: 1.15fr 1fr;
-  gap: 14px;
-  align-items: start;
-}
-
 .sh-col {
   display: flex;
   flex-direction: column;
@@ -2339,13 +2230,6 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
   display: flex;
   flex-direction: column;
   gap: 8px;
-}
-
-.sh-triage-top {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
 }
 
 .sh-triage-name {
@@ -2963,7 +2847,7 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
 }
 
 /* ==========================================================================
- * 16. 容器查询响应式（@container + .sh-narrow/.sh-compact/.sh-tight，全尺寸 0 横向溢出）
+ * 16. 容器查询响应式（@container + .sh-narrow/.sh-tight，全尺寸 0 横向溢出）
  * ========================================================================== */
 @container sh (max-width: 880px) {
   .sh-cc-split,
@@ -2996,7 +2880,6 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
   .sh-metric-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
   .sh-metric + .sh-metric::before { display: none; }
   .sh-metric:first-child { padding-left: 14px; }
-  .sh-split { grid-template-columns: 1fr; }
   .sh-course-grid { grid-template-columns: 1fr; }
   .sh-form-grid { grid-template-columns: 1fr; }
   .sh-kv-grid { grid-template-columns: 1fr; }
@@ -3016,7 +2899,6 @@ body.sh-plugin-active .callout[data-callout="sh-fallback"] {
 .sh-root.sh-narrow .sh-metric + .sh-metric::before { display: none; }
 .sh-root.sh-narrow .sh-cc-split,
 .sh-root.sh-narrow .sh-ky-split,
-.sh-root.sh-narrow .sh-split,
 .sh-root.sh-narrow .sh-course-grid,
 .sh-root.sh-narrow .sh-form-grid,
 .sh-root.sh-narrow .sh-kv-grid,
