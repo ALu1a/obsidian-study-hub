@@ -315,29 +315,22 @@ export function parseMockExamMeta(markdown) {
 // 3. 作业索引（作业/00-作业索引.md）解析与双向写回纯函数
 // ============================================================================
 
-const DELIVERY_TAG_PATTERNS = [
-  { re: /手绘/, label: "含手绘", tone: "indigo" },
-  { re: /待手写|手写提交/, label: "待手写", tone: "ochre" },
-  { re: /定装/, label: "定装", tone: "muted" },
-  { re: /待补数据|实验未完成/, label: "待补数据", tone: "cinnabar" },
-  { re: /考前交|考场收/, label: "考前交", tone: "accent" },
-  { re: /SVG/i, label: "含SVG", tone: "indigo" },
-];
-
 function extractDeliveryBadges(note) {
   const badges = [];
   const text = String(note || "");
-  for (const rule of DELIVERY_TAG_PATTERNS) {
-    if (rule.re.test(text)) {
-      badges.push({ label: rule.label, tone: rule.tone });
-    }
-  }
+  if (text.includes("手绘")) badges.push({ label: "含手绘", tone: "indigo" });
+  if (text.includes("待手写") || text.includes("手写提交")) badges.push({ label: "待手写", tone: "ochre" });
+  if (text.includes("定装")) badges.push({ label: "定装", tone: "muted" });
+  if (text.includes("待补数据") || text.includes("实验未完成")) badges.push({ label: "待补数据", tone: "cinnabar" });
+  if (text.includes("考前交") || text.includes("考场收")) badges.push({ label: "考前交", tone: "accent" });
+  if (/SVG/i.test(text)) badges.push({ label: "含SVG", tone: "indigo" });
   return badges;
 }
 
 export function detectEolAndBom(text) {
   const str = String(text || "");
   const bom = str.startsWith("\uFEFF");
+  if (!str.includes("\r\n")) return { bom, eol: "\n" };
   const crlfCount = (str.match(/\r\n/g) || []).length;
   const totalLf = (str.match(/\n/g) || []).length;
   const eol = crlfCount > totalLf - crlfCount ? "\r\n" : "\n";
@@ -360,7 +353,7 @@ export function splitCleanLines(text) {
   const meta = detectEolAndBom(text);
   const raw = String(text || "");
   const clean = meta.bom ? raw.slice(1) : raw;
-  return { meta, lines: clean.replace(/\r\n/g, "\n").split("\n") };
+  return { meta, lines: clean.split(/\r\n|\n/) };
 }
 
 function splitTrailingNote(text) {
@@ -394,22 +387,60 @@ function splitTrailingNote(text) {
   return { head, note };
 }
 
+// First valid `<marker>\s*YYYY-MM-DD` in the text (same result as a non-global regex match).
+function findMarkerDate(text, marker, markerLen) {
+  let from = 0;
+  for (;;) {
+    const idx = text.indexOf(marker, from);
+    if (idx === -1) return null;
+    let dateStart = idx + markerLen;
+    while (dateStart < text.length && /\s/.test(text[dateStart])) dateStart++;
+    const date = text.slice(dateStart, dateStart + 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(date)) return date;
+    from = idx + markerLen;
+  }
+}
+
+// Mirrors `text.replace(/\s*<marker>\s*\d{4}-\d{2}-\d{2}/g, "")` without rebuilding regex state;
+// also returns the first matched date so callers can skip a second scan.
+function stripMarkerDates(text, marker, markerLen) {
+  let out = "";
+  let keptEnd = 0;
+  let scanFrom = 0;
+  let firstDate = null;
+  for (;;) {
+    const idx = text.indexOf(marker, scanFrom);
+    if (idx === -1) break;
+    let dateStart = idx + markerLen;
+    while (dateStart < text.length && /\s/.test(text[dateStart])) dateStart++;
+    const date = text.slice(dateStart, dateStart + 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      scanFrom = idx + markerLen;
+      continue;
+    }
+    let stripStart = idx;
+    while (stripStart > keptEnd && /\s/.test(text[stripStart - 1])) stripStart--;
+    out += text.slice(keptEnd, stripStart);
+    keptEnd = dateStart + 10;
+    scanFrom = keptEnd;
+    if (firstDate === null) firstDate = date;
+  }
+  return { text: out + text.slice(keptEnd), firstDate, changed: keptEnd > 0 };
+}
+
 function parseHomeworkLine(line, lineIndex, section) {
-  const m = line.match(/^(-\s+\[)([ xX])(\]\s+)(.+)$/);
+  const m = line.match(/^-\s+\[([ xX])\]\s+(.+)$/);
   if (!m) return null;
-  const completed = m[2].toLowerCase() === "x";
-  const body = m[4].trim();
+  const completed = m[1] === "x" || m[1] === "X";
+  const body = m[2].trim();
 
-  const dueMatch = body.match(/📅\s*(\d{4}-\d{2}-\d{2})/);
-  const doneMatch = body.match(/✅\s*(\d{4}-\d{2}-\d{2})/);
-  const due = dueMatch ? dueMatch[1] : null;
-  const doneDate = doneMatch ? doneMatch[1] : null;
-
-  // Strip trailing dates
-  const cleanBody = body
-    .replace(/\s*📅\s*\d{4}-\d{2}-\d{2}/g, "")
-    .replace(/\s*✅\s*\d{4}-\d{2}-\d{2}/g, "")
-    .trim();
+  // 截止/完成日期：先从原文提取（与既有行为一致），再按 📅、✅ 顺序各做一轮全局剥离
+  const duePass = stripMarkerDates(body, "📅", 2);
+  const due = duePass.firstDate;
+  const donePass = stripMarkerDates(duePass.text, "✅", 1);
+  // 只有 📅 剥离改变了文本时，✅ 的提取才需要回到原文（避免扫到剥离后新拼出的日期）
+  const doneDate = duePass.changed ? findMarkerDate(body, "✅", 1) : donePass.firstDate;
+  const cleanBody = donePass.text.trim();
 
   // Extract **课程｜标题**（简注）
   let course = "未分类";
@@ -417,11 +448,12 @@ function parseHomeworkLine(line, lineIndex, section) {
   let linkPath = null;
   let note = "";
 
-  const boldMatch = cleanBody.match(/^\*\*(.+?)\*\*(.*)$/);
-  if (boldMatch) {
-    const inner = boldMatch[1].trim();
-    const rest = (boldMatch[2] || "").trim();
-    const sepIdx = inner.indexOf("｜") !== -1 ? inner.indexOf("｜") : inner.indexOf("|");
+  const boldClose = cleanBody.startsWith("**") ? cleanBody.indexOf("**", 3) : -1;
+  if (boldClose !== -1) {
+    const inner = cleanBody.slice(2, boldClose).trim();
+    const rest = cleanBody.slice(boldClose + 2).trim();
+    const fullSepIdx = inner.indexOf("｜");
+    const sepIdx = fullSepIdx !== -1 ? fullSepIdx : inner.indexOf("|");
     let titlePart = inner;
     if (sepIdx !== -1) {
       course = inner.slice(0, sepIdx).trim();
@@ -434,12 +466,17 @@ function parseHomeworkLine(line, lineIndex, section) {
     } else {
       title = titlePart;
     }
-    const noteMatch = rest.match(/^[（(](.+)[）)]$/);
-    note = noteMatch ? noteMatch[1].trim() : rest;
+    note =
+      rest.length >= 3 &&
+      (rest[0] === "（" || rest[0] === "(") &&
+      (rest[rest.length - 1] === "）" || rest[rest.length - 1] === ")")
+        ? rest.slice(1, -1).trim()
+        : rest;
   } else {
     const { head, note: trailingNote } = splitTrailingNote(cleanBody);
     let titlePart = head;
-    const sepIdx = head.indexOf("｜") !== -1 ? head.indexOf("｜") : head.indexOf("|");
+    const fullSepIdx = head.indexOf("｜");
+    const sepIdx = fullSepIdx !== -1 ? fullSepIdx : head.indexOf("|");
     if (sepIdx !== -1) {
       course = head.slice(0, sepIdx).trim() || "未分类";
       titlePart = head.slice(sepIdx + 1).trim();
@@ -479,17 +516,19 @@ export function parseHomeworkIndex(markdown) {
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (/^##\s+待完成/.test(line)) {
-      section = "todo";
-      continue;
-    }
-    if (/^##\s+已完成/.test(line)) {
-      section = "done";
-      continue;
-    }
-    if (/^##\s+/.test(line)) {
-      section = null;
-      continue;
+    if (line.charCodeAt(0) === 35 && line.charCodeAt(1) === 35) {
+      if (/^##\s+待完成/.test(line)) {
+        section = "todo";
+        continue;
+      }
+      if (/^##\s+已完成/.test(line)) {
+        section = "done";
+        continue;
+      }
+      if (/^##\s+/.test(line)) {
+        section = null;
+        continue;
+      }
     }
     if (!section) continue;
     const item = parseHomeworkLine(line, i, section);
