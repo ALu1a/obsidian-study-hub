@@ -303,3 +303,30 @@ test("P2 domPatch: focused checkbox still syncs checked state and delivers live 
     globalThis.document = prevDoc;
   }
 });
+
+test("P2 domPatch: unchanged nested siblings refresh their managed handlers after a morph", () => {
+  const parent = new MiniNode("div");
+  const clicks = [];
+  const mkSection = (version) => {
+    const section = setKey(new MiniNode("section"), "sec");
+    for (const id of ["a", "b", "c"]) {
+      const row = setKey(new MiniNode("div"), `row-${id}`);
+      const btn = new MiniNode("button");
+      btn.textContent = id;
+      on(btn, "click", () => clicks.push(`${id}@v${version}`));
+      row.appendChild(btn);
+      section.appendChild(row);
+    }
+    return section;
+  };
+
+  const firstSection = mkSection(1);
+  patchChildren(parent, [firstSection]);
+  patchChildren(parent, [mkSection(2)]);
+
+  assert.equal(parent.children[0], firstSection, "unchanged section keeps node identity");
+  for (const row of parent.children[0].children) {
+    row.children[0].dispatch("click");
+  }
+  assert.deepEqual(clicks, ["a@v2", "b@v2", "c@v2"]);
+});

@@ -77,11 +77,14 @@ function syncHandlers(fromEl, toEl) {
 
 function syncHandlersTree(fromEl, toEl) {
   syncHandlers(fromEl, toEl);
-  const fCh = fromEl.children;
-  const tCh = toEl.children;
-  if (!fCh || !tCh || fCh.length !== tCh.length) return;
-  for (let i = 0; i < fCh.length; i++) {
-    syncHandlersTree(fCh[i], tCh[i]);
+  // Walk element siblings instead of reading/indexing HTMLCollection, which can be O(n) per
+  // property access in some DOM implementations. Both trees are equal here (isEqualNode short-circuit).
+  let fromChild = fromEl.firstElementChild;
+  let toChild = toEl.firstElementChild;
+  while (fromChild && toChild) {
+    syncHandlersTree(fromChild, toChild);
+    fromChild = fromChild.nextElementSibling;
+    toChild = toChild.nextElementSibling;
   }
 }
 
