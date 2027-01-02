@@ -16,6 +16,10 @@ import {
   parseQuestionBank,
   parseMockExamMeta,
   parseHomeworkIndex,
+  detectEolAndBom,
+  restoreEolAndBom,
+  splitCleanLines,
+  insertAtSectionTop,
   toggleHomeworkInMd,
   tidyCompletedInMd,
   addHomeworkToMd,
@@ -975,4 +979,162 @@ test("parseHomeworkIndex parses unbolded Tasks lines with course, Markdown links
   assert.equal(parsedToggled.done[0].due, "2027-01-10");
   assert.equal(parsedToggled.done[0].doneDate, "2027-01-08");
   assert.equal(parsedToggled.done[0].note, "待手写提交");
+});
+
+test("parseQuestionBank avoids Q_HEAD_BOLD quadratic ReDoS and matches bold header edge cases", () => {
+  const evilLine = "**1." + " ".repeat(4000);
+  const evilMd = `## 一、简答题\n${evilLine}\n> [!success]- 答案\n> 不应匹配为题目\n`;
+  const t0 = performance.now();
+  const evilQs = parseQuestionBank(evilMd, "压力测试");
+  const elapsedMs = performance.now() - t0;
+  assert.equal(evilQs.length, 0);
+  assert.ok(elapsedMs < 5, `Expected < 5ms for pathological line, got ${elapsedMs.toFixed(2)}ms`);
+
+  const edgeMd = [
+    "## 一、简答题",
+    "**1. ** title",
+    "> [!success]- 答案",
+    "> 空格元数据题",
+    "",
+    "**2.** 无内容不应匹配",
+    "> [!success]- 答案",
+    "> 跳过",
+    "",
+    "**3.**foo** 尾部说明",
+    "> [!success]- 答案",
+    "> 双星号内嵌题",
+    "",
+    "**4. 🔥 必考 `[核心]`** 判定 `Na2CO3` 与 `____`",
+    "> [!success]- 答案",
+    "> 内联反引号题",
+  ].join("\n");
+  const edgeQs = parseQuestionBank(edgeMd, "边界");
+  assert.equal(edgeQs.length, 3);
+  assert.equal(edgeQs[0].number, "1");
+  assert.equal(edgeQs[0].stem, "title");
+  assert.equal(edgeQs[1].number, "3");
+  assert.equal(edgeQs[1].stem, "**foo 尾部说明");
+  assert.equal(edgeQs[2].number, "4");
+  assert.deepEqual(edgeQs[2].tags, ["核心"]);
+  assert.equal(edgeQs[2].stem, "判定 `Na2CO3` 与 `____`");
+});
+
+test("integer Gregorian date helpers match prior semantics on leap years, boundaries, and timestamps", () => {
+  // Leap years and century rules
+  assert.equal(normalizeDateStr("2024-02-29"), "2024-02-29");
+  assert.equal(normalizeDateStr("2025-02-29"), null);
+  assert.equal(normalizeDateStr("2000-02-29"), "2000-02-29");
+  assert.equal(normalizeDateStr("1900-02-29"), null);
+  assert.equal(normalizeDateStr("0099-01-01"), null);
+  assert.equal(normalizeDateStr("0100-01-01"), "0100-01-01");
+
+  assert.equal(parseYMD("2025-02-29"), null);
+  assert.equal(parseYMD("0099-01-01"), null);
+  const y100 = parseYMD("0100-01-01");
+  assert.ok(y100 instanceof Date);
+  assert.equal(y100.getFullYear(), 100);
+  assert.equal(y100.getMonth(), 0);
+  assert.equal(y100.getDate(), 1);
+
+  assert.equal(diffDays("2024-03-01", "2024-02-28"), 2);
+  assert.equal(diffDays("2025-03-01", "2025-02-28"), 1);
+  assert.equal(diffDays("2000-03-01", "2000-02-28"), 2);
+  assert.equal(diffDays("1900-03-01", "1900-02-28"), 1);
+  assert.equal(diffDays("2025-02-29", "2025-02-28"), null);
+  assert.equal(diffDays("0099-01-01", "0100-01-01"), null);
+  assert.equal(diffDays("0100-01-02", "0100-01-01"), 1);
+  assert.equal(diffDays("2026-12-31T10:00:00+08:00", "2026-12-30"), 1);
+  assert.equal(diffDays("2026-12-31", "2026-12-30T23:59:59+08:00"), 1);
+});
+
+test("tidyCompletedInMd preserves exact order on many misplaced items and handles large insertAtSectionTop batches", () => {
+  const todoLines = [];
+  for (let i = 0; i < 120; i++) {
+    todoLines.push(`- [x] **课程A｜完成项${i}**`);
+    if (i % 3 === 0) todoLines.push(`- [ ] **课程B｜待办项${i}**`);
+  }
+  const md = [
+    "# 作业索引",
+    "",
+    "## 待完成",
+    "",
+    ...todoLines,
+    "",
+    "## 已完成",
+    "",
+    "- [x] **旧课程｜历史项** ✅ 2026-12-01",
+  ].join("\n");
+
+  const res = tidyCompletedInMd(md, "2026-12-31");
+  assert.equal(res.movedCount, 120);
+  const parsed = parseHomeworkIndex(res.content);
+  assert.equal(parsed.todo.length, 40);
+  assert.equal(parsed.done.length, 121);
+  for (let i = 0; i < 120; i++) {
+    assert.equal(parsed.done[i].title, `完成项${i}`);
+    assert.equal(parsed.done[i].doneDate, "2026-12-31");
+    assert.equal(res.moved[i].newLine, `- [x] **课程A｜完成项${i}** ✅ 2026-12-31`);
+  }
+  assert.equal(parsed.done[120].title, "历史项");
+
+  // Large batch (>1000) exercises non-spread path in insertAtSectionTop
+  const bigLines = ["# 作业索引", "## 已完成", "- [x] **旧**"];
+  const batch = Array.from({ length: 1200 }, (_, i) => `- [x] **批${i}**`);
+  const insertIdx = insertAtSectionTop(bigLines, /^##\s+已完成/, batch);
+  assert.equal(insertIdx, 3);
+  assert.equal(bigLines.length, 1204);
+  assert.equal(bigLines[2], "");
+  assert.equal(bigLines[3], "- [x] **批0**");
+  assert.equal(bigLines[1202], "- [x] **批1199**");
+  assert.equal(bigLines[1203], "- [x] **旧**");
+});
+
+test("detectEolAndBom, restoreEolAndBom, and splitCleanLines handle BOM, CRLF, LF, and bare CR identically", () => {
+  const mixedBom = "\uFEFFline1\r\nline2\r\nline3\nline4";
+  const meta = detectEolAndBom(mixedBom);
+  assert.deepEqual(meta, { bom: true, eol: "\r\n" });
+  const split = splitCleanLines(mixedBom);
+  assert.deepEqual(split.meta, { bom: true, eol: "\r\n" });
+  assert.deepEqual(split.lines, ["line1", "line2", "line3", "line4"]);
+  const restored = restoreEolAndBom(split.lines.join("\n"), split.meta);
+  assert.equal(restored, "\uFEFFline1\r\nline2\r\nline3\r\nline4");
+
+  const bareCr = "a\rb\n";
+  const bareSplit = splitCleanLines(bareCr);
+  assert.deepEqual(bareSplit.meta, { bom: false, eol: "\n" });
+  assert.deepEqual(bareSplit.lines, ["a\rb", ""]);
+});
+
+test("applyOpportunityAction preserves immutability, skips cloning on miss, and isolates prevSnapshot", () => {
+  const checklist = [{ id: "c1", text: "准备材料", done: false }];
+  const opp1 = { id: "o1", status: "inbox", weekly_hours: [1, 2], deadlines: [{ date: "2027-02-01", required: true }], user: { note: "原备注", checklist } };
+  const opp2 = { id: "o2", status: "saved", weekly_hours: [2, 3], user: { note: "未改动" } };
+  const list = [opp1, opp2];
+
+  // Miss returns exact original array reference
+  const miss = applyOpportunityAction(list, "missing-id", "adopt", {}, "2027-01-01T10:00:00+08:00");
+  assert.equal(miss.changed, false);
+  assert.equal(miss.opportunities, list);
+  assert.equal(miss.prevSnapshot, null);
+
+  // Hit clones array and only target + user; untouched item keeps reference
+  const hit = applyOpportunityAction(list, "o1", "update-meta", {
+    note: "新备注",
+    checklist: [{ id: "c1", text: "准备材料", done: true }],
+  }, "2027-01-01T10:01:00+08:00");
+  assert.equal(hit.changed, true);
+  assert.notEqual(hit.opportunities, list);
+  assert.equal(hit.opportunities[1], opp2);
+  assert.notEqual(hit.opportunities[0], opp1);
+  assert.notEqual(hit.opportunities[0].user, opp1.user);
+  assert.equal(opp1.user.note, "原备注");
+  assert.equal(hit.opportunities[0].user.note, "新备注");
+
+  // Mutating original checklist item or result checklist does not corrupt prevSnapshot
+  checklist[0].done = true;
+  assert.equal(hit.prevSnapshot.user.checklist[0].done, false);
+  hit.opportunities[0].weekly_hours.push(9);
+  assert.deepEqual(hit.prevSnapshot.weekly_hours, [1, 2]);
+  hit.opportunities[0].deadlines[0].date = "2099-01-01";
+  assert.equal(hit.prevSnapshot.deadlines[0].date, "2027-02-01");
 });

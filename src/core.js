@@ -55,17 +55,74 @@ export function matchHomeworkCourse(hwCourse, { courseKey, displayName } = {}) {
   return Boolean((key && hw === key) || (disp && hw === disp));
 }
 
-function makeValidLocalDate(y, mo, d) {
-  if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
-  const dt = new Date(y, mo - 1, d);
-  return dt.getFullYear() === y && dt.getMonth() === mo - 1 && dt.getDate() === d ? dt : null;
+const DAYS_IN_MONTH = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+const YMD_EXTRACT_RE = /(\d{4})-(\d{2})-(\d{2})/;
+const DATE_NORMALIZE_RE = /(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/;
+
+function isValidGregorian(y, mo, d) {
+  if (y < 100 || mo < 1 || mo > 12 || d < 1) return false;
+  let maxDay = DAYS_IN_MONTH[mo];
+  if (mo === 2 && ((y % 4 === 0 && y % 100 !== 0) || y % 400 === 0)) {
+    maxDay = 29;
+  }
+  return d <= maxDay;
+}
+
+// Howard Hinnant civil-from-days inverse: exact integer epoch days (no Date allocation, DST-immune)
+function civilToDays(y, mo, d) {
+  const adjY = mo <= 2 ? y - 1 : y;
+  const era = Math.floor(adjY / 400);
+  const yoe = adjY - era * 400;
+  const doy = Math.floor((153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5) + d - 1;
+  const doe = yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy;
+  return era * 146097 + doe - 719468;
+}
+
+// Returns packed (y<<9)|(mo<<5)|d (>= 0) for valid 10-char YYYY-MM-DD,
+// -2 for exact DDDD-DD-DD shape that fails Gregorian validation, -1 otherwise.
+function parseExactYmdPacked(str) {
+  if (typeof str !== "string" || str.length !== 10) return -1;
+  if (str.charCodeAt(4) !== 45 || str.charCodeAt(7) !== 45) return -1;
+  const c0 = str.charCodeAt(0) - 48;
+  const c1 = str.charCodeAt(1) - 48;
+  const c2 = str.charCodeAt(2) - 48;
+  const c3 = str.charCodeAt(3) - 48;
+  const c5 = str.charCodeAt(5) - 48;
+  const c6 = str.charCodeAt(6) - 48;
+  const c8 = str.charCodeAt(8) - 48;
+  const c9 = str.charCodeAt(9) - 48;
+  if (
+    (c0 >>> 0) > 9 || (c1 >>> 0) > 9 || (c2 >>> 0) > 9 || (c3 >>> 0) > 9 ||
+    (c5 >>> 0) > 9 || (c6 >>> 0) > 9 || (c8 >>> 0) > 9 || (c9 >>> 0) > 9
+  ) {
+    return -1;
+  }
+  const y = c0 * 1000 + c1 * 100 + c2 * 10 + c3;
+  const mo = c5 * 10 + c6;
+  const d = c8 * 10 + c9;
+  if (!isValidGregorian(y, mo, d)) return -2;
+  return (y << 9) | (mo << 5) | d;
+}
+
+function parseExactYmdDays(str) {
+  const packed = parseExactYmdPacked(str);
+  if (packed < 0) return null;
+  return civilToDays(packed >> 9, (packed >> 5) & 15, packed & 31);
+}
+
+function parseYmdToDays(ymd) {
+  if (typeof ymd !== "string" || ymd.length < 10) return null;
+  if (ymd.length === 10) return parseExactYmdDays(ymd);
+  const m = YMD_EXTRACT_RE.exec(ymd);
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  return isValidGregorian(y, mo, d) ? civilToDays(y, mo, d) : null;
 }
 
 function isValidYmdDate(str) {
-  if (typeof str !== "string") return false;
-  const m = str.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!m) return false;
-  return Boolean(makeValidLocalDate(Number(m[1]), Number(m[2]), Number(m[3])));
+  return parseExactYmdPacked(str) >= 0;
 }
 
 export function isOppDeadlineExpired(opp, today = todayYMD()) {
@@ -86,20 +143,41 @@ export function todayYMD(now = new Date()) {
 
 export function parseYMD(ymd) {
   if (!ymd || typeof ymd !== "string") return null;
-  const m = ymd.match(/(\d{4})-(\d{2})-(\d{2})/);
+  if (ymd.length === 10) {
+    const packed = parseExactYmdPacked(ymd);
+    if (packed < 0) return null;
+    return new Date(packed >> 9, ((packed >> 5) & 15) - 1, packed & 31);
+  }
+  const m = YMD_EXTRACT_RE.exec(ymd);
   if (!m) return null;
-  return makeValidLocalDate(Number(m[1]), Number(m[2]), Number(m[3]));
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  return isValidGregorian(y, mo, d) ? new Date(y, mo - 1, d) : null;
 }
 
 export function diffDays(targetYMD, baseYMD = todayYMD()) {
-  const a = parseYMD(targetYMD);
-  const b = parseYMD(baseYMD);
-  if (!a || !b) return null;
-  return Math.round((a.getTime() - b.getTime()) / 86400000);
+  const a = parseYmdToDays(targetYMD);
+  if (a === null) return null;
+  const b = parseYmdToDays(baseYMD);
+  if (b === null) return null;
+  return a - b;
 }
 
 export function normalizeDateStr(val) {
   if (!val) return null;
+  if (typeof val === "string") {
+    const packed = parseExactYmdPacked(val);
+    if (packed >= 0) return val;
+    if (packed === -2) return null;
+    const m = DATE_NORMALIZE_RE.exec(val);
+    if (!m) return null;
+    const y = Number(m[1]);
+    const mo = Number(m[2]);
+    const d = Number(m[3]);
+    if (!isValidGregorian(y, mo, d)) return null;
+    return `${m[1]}-${mo < 10 ? "0" + mo : mo}-${d < 10 ? "0" + d : d}`;
+  }
   if (val instanceof Date) {
     if (Number.isNaN(val.getTime())) return null;
     if (
@@ -109,26 +187,29 @@ export function normalizeDateStr(val) {
       val.getUTCMilliseconds() === 0
     ) {
       const y = val.getUTCFullYear();
-      const mo = String(val.getUTCMonth() + 1).padStart(2, "0");
-      const d = String(val.getUTCDate()).padStart(2, "0");
-      return `${y}-${mo}-${d}`;
+      const mo = val.getUTCMonth() + 1;
+      const d = val.getUTCDate();
+      return `${y}-${mo < 10 ? "0" + mo : mo}-${d < 10 ? "0" + d : d}`;
     }
     return formatYMD(val);
   }
   if (typeof val === "object" && typeof val.toFormat === "function") {
     if (val.isValid === false) return null;
     const formatted = val.toFormat("yyyy-MM-dd");
-    return typeof formatted === "string" && isValidYmdDate(formatted) ? formatted : null;
+    return isValidYmdDate(formatted) ? formatted : null;
   }
   if (typeof val === "object" && typeof val.format === "function") {
     if (typeof val.isValid === "function" && !val.isValid()) return null;
     const formatted = val.format("YYYY-MM-DD");
-    return typeof formatted === "string" && isValidYmdDate(formatted) ? formatted : null;
+    return isValidYmdDate(formatted) ? formatted : null;
   }
-  const m = String(val).match(/(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+  const m = DATE_NORMALIZE_RE.exec(String(val));
   if (!m) return null;
-  const formatted = `${m[1]}-${String(m[2]).padStart(2, "0")}-${String(m[3]).padStart(2, "0")}`;
-  return isValidYmdDate(formatted) ? formatted : null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  if (!isValidGregorian(y, mo, d)) return null;
+  return `${m[1]}-${mo < 10 ? "0" + mo : mo}-${d < 10 ? "0" + d : d}`;
 }
 
 export function isExamFinished(examDate, examTime = "", now = new Date()) {
@@ -179,12 +260,50 @@ function simpleHash(str) {
 // A) **1. 🔥 必考 `[口述]`** 森林演替...
 // B) ### 1. 🔥 必考｜水泵的扬程 ...  /  ### F1. `[口述必考 · ★★★]` ...
 // C) #### 1. 🔥 必考｜2026 年 11 月...
-const Q_HEAD_BOLD = /^\*\*([A-Za-z]?\d+)\.\s*(.+?)\*\*\s*(.*)$/;
+const Q_HEAD_BOLD_PREFIX = /^\*\*([A-Za-z]?\d+)\./;
 const Q_HEAD_MD = /^(#{3,4})\s+([A-Za-z]?\d+)\.\s*(.+)$/;
+const Q_HEAD_H2 = /^##\s+/;
+const Q_HEAD_H3 = /^###\s+/;
+const Q_SKIP_SECTION = /刷题进度|目录|说明/;
+const Q_TAG_RE = /`\[([^\]]+)\]`/g;
+const Q_STRIP_BOLD_META = /🔥\s*必考|⭐\s*高频/g;
+const Q_STRIP_MD_META = /^(?:🔥\s*必考|⭐\s*高频)\s*[｜|]?\s*/;
+const Q_HR_RE = /^---+$/;
 const CALLOUT_START = /^>\s*\[!success\][-+]?\s*/i;
 
+// Non-backtracking replacement for /^\*\*([A-Za-z]?\d+)\.\s*(.+?)\*\*\s*(.*)$/
+function matchBoldQuestionHead(line) {
+  if (line.length < 7 || line.charCodeAt(0) !== 42 || line.charCodeAt(1) !== 42) return null;
+  let closeIdx = line.indexOf("**", 2);
+  if (closeIdx === -1) return null;
+  const pm = Q_HEAD_BOLD_PREFIX.exec(line);
+  if (!pm) return null;
+  const prefixEnd = pm[0].length;
+  if (prefixEnd > closeIdx) return null;
+  if (prefixEnd === closeIdx) {
+    closeIdx = line.indexOf("**", closeIdx + 2);
+    if (closeIdx === -1) return null;
+  }
+  return {
+    num: pm[1],
+    meta: line.slice(prefixEnd, closeIdx).trim(),
+    rest: line.slice(closeIdx + 2).trim(),
+  };
+}
+
+function extractInlineTags(text) {
+  if (text.indexOf("`[") === -1) return { tags: [], stripped: text };
+  const tags = [];
+  Q_TAG_RE.lastIndex = 0;
+  let m;
+  while ((m = Q_TAG_RE.exec(text)) !== null) {
+    tags.push(m[1]);
+  }
+  return { tags, stripped: tags.length ? text.replace(Q_TAG_RE, "") : text };
+}
+
 export function parseQuestionBank(markdown, courseName = "") {
-  const lines = String(markdown || "").replace(/\r\n/g, "\n").split("\n");
+  const src = String(markdown || "");
   const questions = [];
   let currentSection = "综合";
   let current = null;
@@ -211,85 +330,93 @@ export function parseQuestionBank(markdown, courseName = "") {
     inAnswer = false;
   };
 
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
+  let pos = 0;
+  const srcLen = src.length;
+  while (pos <= srcLen) {
+    const nl = src.indexOf("\n", pos);
+    const lineEnd = nl === -1 ? srcLen : nl;
+    const rawEnd = lineEnd > pos && src.charCodeAt(lineEnd - 1) === 13 ? lineEnd - 1 : lineEnd;
+    const line = src.slice(pos, rawEnd);
+    pos = nl === -1 ? srcLen + 1 : nl + 1;
 
-    // Top-level question type section heading (## 一、名词解释...)
-    if (/^##\s+/.test(line)) {
-      flush();
-      const title = line.replace(/^##\s+/, "").trim();
-      if (!/刷题进度|目录|说明/.test(title)) {
-        currentSection = normalizeSectionType(title);
+    const c0 = line.length > 0 ? line.charCodeAt(0) : -1;
+
+    // Fast dispatch on first char: '#' (35), '*' (42), '>' (62), '-' (45)
+    if (c0 === 35) {
+      // Top-level question type section heading (## 一、名词解释...)
+      if (Q_HEAD_H2.test(line)) {
+        flush();
+        const title = line.replace(Q_HEAD_H2, "").trim();
+        if (!Q_SKIP_SECTION.test(title)) {
+          currentSection = normalizeSectionType(title);
+        }
+        continue;
       }
-      continue;
-    }
 
-    // Check bold-style question header
-    const bm = line.match(Q_HEAD_BOLD);
-    if (bm) {
-      flush();
-      const num = bm[1];
-      const meta = bm[2].trim();
-      const rest = (bm[3] || "").trim();
-      const tags = [...meta.matchAll(/`\[([^\]]+)\]`/g)].map(m => m[1]);
-      const cleanMeta = meta.replace(/`\[[^\]]+\]`/g, "").replace(/🔥\s*必考|⭐\s*高频/g, "").trim();
-      const firstLine = rest ? (cleanMeta ? `${cleanMeta} ${rest}` : rest) : cleanMeta;
-      current = {
-        section: currentSection,
-        number: num,
-        priority: detectPriority(meta + " " + rest),
-        tags,
-        stemLines: [firstLine],
-        answerLines: [],
-      };
-      continue;
-    }
+      // Check ### / #### heading-style question header
+      const hm = Q_HEAD_MD.exec(line);
+      if (hm) {
+        flush();
+        const num = hm[2];
+        const body = hm[3].trim();
+        const { tags, stripped } = extractInlineTags(body);
+        const cleanTitle = stripped.replace(Q_STRIP_MD_META, "").trim();
+        current = {
+          section: currentSection,
+          number: num,
+          priority: detectPriority(body),
+          tags,
+          stemLines: cleanTitle ? [cleanTitle] : [],
+          answerLines: [],
+        };
+        continue;
+      }
 
-    // Check ### / #### heading-style question header
-    const hm = line.match(Q_HEAD_MD);
-    if (hm) {
-      flush();
-      const num = hm[2];
-      const body = hm[3].trim();
-      const tags = [...body.matchAll(/`\[([^\]]+)\]`/g)].map(m => m[1]);
-      const cleanTitle = body
-        .replace(/`\[[^\]]+\]`/g, "")
-        .replace(/^(?:🔥\s*必考|⭐\s*高频)\s*[｜|]?\s*/, "")
-        .trim();
-      current = {
-        section: currentSection,
-        number: num,
-        priority: detectPriority(body),
-        tags,
-        stemLines: cleanTitle ? [cleanTitle] : [],
-        answerLines: [],
-      };
-      continue;
-    }
-
-    // Section sub-heading like "### A. 置顶必考..." (non-question heading)
-    if (/^###\s+/.test(line)) {
-      flush();
-      continue;
+      // Section sub-heading like "### A. 置顶必考..." (non-question heading)
+      if (Q_HEAD_H3.test(line)) {
+        flush();
+        continue;
+      }
+    } else if (c0 === 42) {
+      // Check bold-style question header (non-backtracking parser)
+      const bm = matchBoldQuestionHead(line);
+      if (bm) {
+        flush();
+        const { tags, stripped } = extractInlineTags(bm.meta);
+        const cleanMeta = stripped.replace(Q_STRIP_BOLD_META, "").trim();
+        const firstLine = bm.rest ? (cleanMeta ? `${cleanMeta} ${bm.rest}` : bm.rest) : cleanMeta;
+        current = {
+          section: currentSection,
+          number: bm.num,
+          priority: detectPriority(bm.rest ? bm.meta + " " + bm.rest : bm.meta),
+          tags,
+          stemLines: [firstLine],
+          answerLines: [],
+        };
+        continue;
+      }
     }
 
     if (!current) continue;
 
-    if (CALLOUT_START.test(line)) {
+    if (c0 === 62 && CALLOUT_START.test(line)) {
       inAnswer = true;
       continue;
     }
 
     if (inAnswer) {
-      if (line.startsWith(">")) {
-        current.answerLines.push(line.replace(/^>\s?/, ""));
+      if (c0 === 62) {
+        current.answerLines.push(
+          line.length === 1 ? "" : line.charCodeAt(1) === 32 ? line.slice(2) : line.replace(/^>\s?/, "")
+        );
       } else {
         flush();
       }
     } else {
-      if (/^---+$/.test(line.trim())) {
+      const trimmed = line.trim();
+      if (trimmed.length >= 3 && trimmed.charCodeAt(0) === 45 && Q_HR_RE.test(trimmed)) {
         flush();
-      } else if (line.trim() !== "" || current.stemLines.length > 0) {
+      } else if (trimmed !== "" || current.stemLines.length > 0) {
         current.stemLines.push(line);
       }
     }
@@ -337,30 +464,61 @@ function extractDeliveryBadges(note) {
 
 export function detectEolAndBom(text) {
   const str = String(text || "");
-  const bom = str.startsWith("\uFEFF");
-  const crlfCount = (str.match(/\r\n/g) || []).length;
-  const totalLf = (str.match(/\n/g) || []).length;
-  const eol = crlfCount > totalLf - crlfCount ? "\r\n" : "\n";
-  return { bom, eol };
+  const bom = str.length > 0 && str.charCodeAt(0) === 0xFEFF;
+  let crlfCount = 0;
+  let lfCount = 0;
+  let idx = str.indexOf("\n");
+  while (idx !== -1) {
+    if (idx > 0 && str.charCodeAt(idx - 1) === 13) crlfCount++;
+    else lfCount++;
+    idx = str.indexOf("\n", idx + 1);
+  }
+  return { bom, eol: crlfCount > lfCount ? "\r\n" : "\n" };
 }
 
 export function restoreEolAndBom(content, meta) {
   const { bom = false, eol = "\n" } = meta || {};
-  let out = String(content || "").replace(/\r\n/g, "\n");
-  if (eol === "\r\n") {
+  let out = String(content || "");
+  if (out.indexOf("\r\n") !== -1) {
+    out = out.replace(/\r\n/g, "\n");
+  }
+  if (eol === "\r\n" && out.indexOf("\n") !== -1) {
     out = out.replace(/\n/g, "\r\n");
   }
-  if (bom && !out.startsWith("\uFEFF")) {
+  if (bom && !(out.length > 0 && out.charCodeAt(0) === 0xFEFF)) {
     out = "\uFEFF" + out;
   }
   return out;
 }
 
+function joinCleanLines(lines, meta) {
+  const { bom = false, eol = "\n" } = meta || {};
+  const joined = lines.join(eol === "\r\n" ? "\r\n" : "\n");
+  return bom && !(joined.length > 0 && joined.charCodeAt(0) === 0xFEFF) ? "\uFEFF" + joined : joined;
+}
+
 export function splitCleanLines(text) {
-  const meta = detectEolAndBom(text);
   const raw = String(text || "");
-  const clean = meta.bom ? raw.slice(1) : raw;
-  return { meta, lines: clean.replace(/\r\n/g, "\n").split("\n") };
+  const bom = raw.length > 0 && raw.charCodeAt(0) === 0xFEFF;
+  const start = bom ? 1 : 0;
+  let crlfCount = 0;
+  let lfCount = 0;
+  const lines = [];
+  let lineStart = start;
+  let idx = raw.indexOf("\n", lineStart);
+  while (idx !== -1) {
+    if (idx > lineStart && raw.charCodeAt(idx - 1) === 13) {
+      crlfCount++;
+      lines.push(raw.slice(lineStart, idx - 1));
+    } else {
+      lfCount++;
+      lines.push(raw.slice(lineStart, idx));
+    }
+    lineStart = idx + 1;
+    idx = raw.indexOf("\n", lineStart);
+  }
+  lines.push(raw.slice(lineStart));
+  return { meta: { bom, eol: crlfCount > lfCount ? "\r\n" : "\n" }, lines };
 }
 
 function splitTrailingNote(text) {
@@ -394,22 +552,36 @@ function splitTrailingNote(text) {
   return { head, note };
 }
 
-function parseHomeworkLine(line, lineIndex, section) {
-  const m = line.match(/^(-\s+\[)([ xX])(\]\s+)(.+)$/);
-  if (!m) return null;
-  const completed = m[2].toLowerCase() === "x";
-  const body = m[4].trim();
+const HW_TASK_RE = /^-\s+\[([ xX])\]\s+(.+)$/;
+const HW_COMPLETED_TASK_RE = /^-\s+\[[xX]\]\s+/;
+const HW_DUE_RE = /📅\s*(\d{4}-\d{2}-\d{2})/;
+const HW_DONE_RE = /✅\s*(\d{4}-\d{2}-\d{2})/;
+const HW_DUE_STRIP_RE = /\s*📅\s*\d{4}-\d{2}-\d{2}/g;
+const HW_DONE_STRIP_RE = /\s*✅\s*\d{4}-\d{2}-\d{2}/g;
+const HW_BOLD_RE = /^\*\*(.+?)\*\*(.*)$/;
+const HW_MD_LINK_EXACT_RE = /^\[([^\]]+)\]\(([^)]+)\)$/;
+const HW_MD_LINK_RE = /\[([^\]]+)\]\(([^)]+)\)/;
+const HW_NOTE_RE = /^[（(](.+)[）)]$/;
+const HW_TODO_HEAD_RE = /^##\s+待完成/;
+const HW_DONE_HEAD_RE = /^##\s+已完成/;
+const HW_ANY_HEAD_RE = /^##\s+/;
 
-  const dueMatch = body.match(/📅\s*(\d{4}-\d{2}-\d{2})/);
-  const doneMatch = body.match(/✅\s*(\d{4}-\d{2}-\d{2})/);
+function parseHomeworkLine(line, lineIndex, section) {
+  const m = HW_TASK_RE.exec(line);
+  if (!m) return null;
+  const completed = m[1] === "x" || m[1] === "X";
+  const body = m[2].trim();
+
+  const dueMatch = body.indexOf("📅") !== -1 ? HW_DUE_RE.exec(body) : null;
+  const doneMatch = body.indexOf("✅") !== -1 ? HW_DONE_RE.exec(body) : null;
   const due = dueMatch ? dueMatch[1] : null;
   const doneDate = doneMatch ? doneMatch[1] : null;
 
   // Strip trailing dates
-  const cleanBody = body
-    .replace(/\s*📅\s*\d{4}-\d{2}-\d{2}/g, "")
-    .replace(/\s*✅\s*\d{4}-\d{2}-\d{2}/g, "")
-    .trim();
+  let cleanBody = body;
+  if (dueMatch) cleanBody = cleanBody.replace(HW_DUE_STRIP_RE, "");
+  if (doneMatch) cleanBody = cleanBody.replace(HW_DONE_STRIP_RE, "");
+  if (dueMatch || doneMatch) cleanBody = cleanBody.trim();
 
   // Extract **课程｜标题**（简注）
   let course = "未分类";
@@ -417,34 +589,42 @@ function parseHomeworkLine(line, lineIndex, section) {
   let linkPath = null;
   let note = "";
 
-  const boldMatch = cleanBody.match(/^\*\*(.+?)\*\*(.*)$/);
+  const boldMatch =
+    cleanBody.length >= 4 &&
+    cleanBody.charCodeAt(0) === 42 &&
+    cleanBody.charCodeAt(1) === 42 &&
+    cleanBody.indexOf("**", 2) !== -1
+      ? HW_BOLD_RE.exec(cleanBody)
+      : null;
   if (boldMatch) {
     const inner = boldMatch[1].trim();
     const rest = (boldMatch[2] || "").trim();
-    const sepIdx = inner.indexOf("｜") !== -1 ? inner.indexOf("｜") : inner.indexOf("|");
+    const fullPipeIdx = inner.indexOf("｜");
+    const sepIdx = fullPipeIdx !== -1 ? fullPipeIdx : inner.indexOf("|");
     let titlePart = inner;
     if (sepIdx !== -1) {
       course = inner.slice(0, sepIdx).trim();
       titlePart = inner.slice(sepIdx + 1).trim();
     }
-    const mdLink = titlePart.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+    const mdLink = titlePart.indexOf("](") !== -1 ? HW_MD_LINK_EXACT_RE.exec(titlePart) : null;
     if (mdLink) {
       title = mdLink[1].trim();
       linkPath = mdLink[2].trim();
     } else {
       title = titlePart;
     }
-    const noteMatch = rest.match(/^[（(](.+)[）)]$/);
+    const noteMatch = rest ? HW_NOTE_RE.exec(rest) : null;
     note = noteMatch ? noteMatch[1].trim() : rest;
   } else {
     const { head, note: trailingNote } = splitTrailingNote(cleanBody);
     let titlePart = head;
-    const sepIdx = head.indexOf("｜") !== -1 ? head.indexOf("｜") : head.indexOf("|");
+    const fullPipeIdx = head.indexOf("｜");
+    const sepIdx = fullPipeIdx !== -1 ? fullPipeIdx : head.indexOf("|");
     if (sepIdx !== -1) {
       course = head.slice(0, sepIdx).trim() || "未分类";
       titlePart = head.slice(sepIdx + 1).trim();
     }
-    const mdLink = titlePart.match(/\[([^\]]+)\]\(([^)]+)\)/);
+    const mdLink = titlePart.indexOf("](") !== -1 ? HW_MD_LINK_RE.exec(titlePart) : null;
     if (mdLink) {
       title = mdLink[1].trim();
       linkPath = mdLink[2].trim();
@@ -466,33 +646,46 @@ function parseHomeworkLine(line, lineIndex, section) {
     note,
     due,
     doneDate,
-    badges: extractDeliveryBadges(note),
+    badges: note ? extractDeliveryBadges(note) : [],
     misplaced: section === "todo" && completed,
   };
 }
 
 export function parseHomeworkIndex(markdown) {
-  const { lines } = splitCleanLines(markdown);
+  const src = String(markdown || "");
   const todo = [];
   const done = [];
   let section = null;
+  let pos = src.length > 0 && src.charCodeAt(0) === 0xFEFF ? 1 : 0;
+  const srcLen = src.length;
+  let lineIndex = 0;
 
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (/^##\s+待完成/.test(line)) {
-      section = "todo";
+  while (pos <= srcLen) {
+    const nl = src.indexOf("\n", pos);
+    const lineEnd = nl === -1 ? srcLen : nl;
+    const rawEnd = lineEnd > pos && src.charCodeAt(lineEnd - 1) === 13 ? lineEnd - 1 : lineEnd;
+    const line = src.slice(pos, rawEnd);
+    pos = nl === -1 ? srcLen + 1 : nl + 1;
+    const curIdx = lineIndex++;
+
+    const c0 = line.length > 0 ? line.charCodeAt(0) : -1;
+    if (c0 === 35) {
+      if (HW_TODO_HEAD_RE.test(line)) {
+        section = "todo";
+        continue;
+      }
+      if (HW_DONE_HEAD_RE.test(line)) {
+        section = "done";
+        continue;
+      }
+      if (HW_ANY_HEAD_RE.test(line)) {
+        section = null;
+        continue;
+      }
       continue;
     }
-    if (/^##\s+已完成/.test(line)) {
-      section = "done";
-      continue;
-    }
-    if (/^##\s+/.test(line)) {
-      section = null;
-      continue;
-    }
-    if (!section) continue;
-    const item = parseHomeworkLine(line, i, section);
+    if (!section || c0 !== 45) continue;
+    const item = parseHomeworkLine(line, curIdx, section);
     if (item) {
       if (section === "todo") todo.push(item);
       else done.push(item);
@@ -522,12 +715,27 @@ export function insertAtSectionTop(lines, headingRe, newLines) {
   while (insertIdx < range.end && lines[insertIdx].trim() === "") {
     insertIdx++;
   }
-  if (insertIdx === range.start + 1) {
-    lines.splice(insertIdx, 0, "", ...newLines);
-    return insertIdx + 1;
+  const needLeadingBlank = insertIdx === range.start + 1;
+  if (newLines.length <= 1000) {
+    if (needLeadingBlank) {
+      lines.splice(insertIdx, 0, "", ...newLines);
+      return insertIdx + 1;
+    }
+    lines.splice(insertIdx, 0, ...newLines);
+    return insertIdx;
   }
-  lines.splice(insertIdx, 0, ...newLines);
-  return insertIdx;
+  const extra = newLines.length + (needLeadingBlank ? 1 : 0);
+  const tailLen = lines.length - insertIdx;
+  lines.length += extra;
+  for (let i = tailLen - 1; i >= 0; i--) {
+    lines[insertIdx + extra + i] = lines[insertIdx + i];
+  }
+  let writeIdx = insertIdx;
+  if (needLeadingBlank) lines[writeIdx++] = "";
+  for (let i = 0; i < newLines.length; i++) {
+    lines[writeIdx++] = newLines[i];
+  }
+  return needLeadingBlank ? insertIdx + 1 : insertIdx;
 }
 
 export function ensureHeadingSection(lines, headingRe, headingTitle) {
@@ -540,13 +748,14 @@ export function ensureHeadingSection(lines, headingRe, headingTitle) {
 }
 
 function findUniqueLineIndex(lines, rawLine) {
-  const matches = [];
+  let found = -1;
   for (let i = 0; i < lines.length; i++) {
-    if (lines[i] === rawLine) matches.push(i);
+    if (lines[i] === rawLine) {
+      if (found !== -1) return { idx: -1, error: "ambiguous" };
+      found = i;
+    }
   }
-  if (matches.length === 1) return { idx: matches[0] };
-  if (matches.length >= 2) return { idx: -1, error: "ambiguous" };
-  return { idx: -1, error: "not_found" };
+  return found !== -1 ? { idx: found } : { idx: -1, error: "not_found" };
 }
 
 function targetErrorResult(markdown, error) {
@@ -605,7 +814,7 @@ export function toggleHomeworkInMd(markdown, target, markDone, dateStr = todayYM
   const newLineIndex = insertAtSectionTop(lines, targetHeadingRe, [updatedLine]);
   return {
     changed: true,
-    content: restoreEolAndBom(lines.join("\n"), meta),
+    content: joinCleanLines(lines, meta),
     newLine: updatedLine,
     newLineIndex,
   };
@@ -613,26 +822,34 @@ export function toggleHomeworkInMd(markdown, target, markDone, dateStr = todayYM
 
 export function tidyCompletedInMd(markdown, dateStr = todayYMD()) {
   const { meta, lines } = splitCleanLines(markdown);
-  const todoRange = findHeadingRange(lines, /^##\s+待完成/);
+  const todoRange = findHeadingRange(lines, HW_TODO_HEAD_RE);
   if (!todoRange) return { movedCount: 0, content: markdown, moved: [] };
 
   const toMove = [];
   const moved = [];
-  for (let i = todoRange.end - 1; i > todoRange.start; i--) {
-    if (/^-\s+\[[xX]\]\s+/.test(lines[i])) {
-      const oldLine = lines[i];
+  let writeIdx = todoRange.start + 1;
+  for (let i = todoRange.start + 1; i < todoRange.end; i++) {
+    const oldLine = lines[i];
+    if (oldLine.length > 0 && oldLine.charCodeAt(0) === 45 && HW_COMPLETED_TASK_RE.test(oldLine)) {
       const ln = appendDoneDate(oldLine.trimEnd(), dateStr);
-      toMove.unshift(ln);
-      moved.unshift({ oldLine, newLine: ln });
-      lines.splice(i, 1);
+      toMove.push(ln);
+      moved.push({ oldLine, newLine: ln });
+    } else {
+      lines[writeIdx++] = oldLine;
     }
   }
   if (!toMove.length) return { movedCount: 0, content: markdown, moved: [] };
-  ensureHeadingSection(lines, /^##\s+已完成/, "## 已完成");
-  insertAtSectionTop(lines, /^##\s+已完成/, toMove);
+  if (writeIdx < todoRange.end) {
+    for (let i = todoRange.end; i < lines.length; i++) {
+      lines[writeIdx++] = lines[i];
+    }
+    lines.length = writeIdx;
+  }
+  ensureHeadingSection(lines, HW_DONE_HEAD_RE, "## 已完成");
+  insertAtSectionTop(lines, HW_DONE_HEAD_RE, toMove);
   return {
     movedCount: toMove.length,
-    content: restoreEolAndBom(lines.join("\n"), meta),
+    content: joinCleanLines(lines, meta),
     moved,
   };
 }
@@ -689,7 +906,7 @@ export function addHomeworkToMd(markdown, { course, title, linkPath = "", note =
     }
     lines.splice(insertIdx, 0, newLine);
   }
-  return { changed: true, content: restoreEolAndBom(lines.join("\n"), meta), line: newLine };
+  return { changed: true, content: joinCleanLines(lines, meta), line: newLine };
 }
 
 export function updateHomeworkDueInMd(markdown, target, newDue) {
@@ -715,7 +932,7 @@ export function updateHomeworkDueInMd(markdown, target, newDue) {
   }
   return {
     changed: true,
-    content: restoreEolAndBom(lines.join("\n"), meta),
+    content: joinCleanLines(lines, meta),
   };
 }
 
@@ -784,16 +1001,17 @@ export function buildCalendarEvents(exams, homeworks, opportunities, options = {
   }
 
   if (mode !== "academic" && mode !== "kaoyan") {
-    const allowedStatuses = mode === "active-opp" ? new Set(["active"]) : new Set(["active", "saved"]);
+    const activeOnly = mode === "active-opp";
     for (const opp of opportunities || []) {
-      if (!allowedStatuses.has(opp.status)) continue;
+      const st = opp.status;
+      if (activeOnly ? st !== "active" : (st !== "active" && st !== "saved")) continue;
       const dl = opp.next_deadline;
       if (!isValidYmdDate(dl) || dl < today) continue;
       events.push({
         id: `opp-${opp.id}`,
         date: dl,
         kind: "opportunity",
-        badge: opp.status === "active" ? "在研机会" : "收藏机会",
+        badge: st === "active" ? "在研机会" : "收藏机会",
         title: opp.name,
         meta: `${opp.direction} · ${opp.org || ""}`,
         url: opp.entry_url || "",
@@ -803,7 +1021,9 @@ export function buildCalendarEvents(exams, homeworks, opportunities, options = {
     }
   }
 
-  events.sort((a, b) => a.date.localeCompare(b.date) || a.kind.localeCompare(b.kind));
+  events.sort((a, b) => (
+    a.date < b.date ? -1 : a.date > b.date ? 1 : a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0
+  ));
   return events;
 }
 
@@ -832,25 +1052,47 @@ export function computeActiveWeeklyHours(opportunities) {
   return Math.round(sum * 10) / 10;
 }
 
+const OPP_ACTION_STATUS_MAP = {
+  adopt: "active",
+  save: "saved",
+  complete: "completed",
+  dismiss: "dismissed",
+  restore: "inbox",
+};
+
+function cloneOppUser(user) {
+  const u = user ? { ...user } : {};
+  if (Array.isArray(u.checklist)) {
+    u.checklist = u.checklist.map(it => (it && typeof it === "object" ? { ...it } : it));
+  }
+  return u;
+}
+
 export function applyOpportunityAction(opportunities, oppId, action, extra = {}, nowIso = localIsoNow()) {
-  const statusMap = {
-    adopt: "active",
-    save: "saved",
-    complete: "completed",
-    dismiss: "dismissed",
-    restore: "inbox",
-  };
-  if (!statusMap[action] && action !== "update-meta") {
+  const nextStatus = Object.prototype.hasOwnProperty.call(OPP_ACTION_STATUS_MAP, action)
+    ? OPP_ACTION_STATUS_MAP[action]
+    : undefined;
+  if (!nextStatus && action !== "update-meta") {
     return { changed: false, opportunities, prevSnapshot: null };
   }
 
-  const next = opportunities.map(o => ({ ...o, user: { ...(o.user || {}) } }));
-  const target = next.find(o => o.id === oppId);
-  if (!target) return { changed: false, opportunities, prevSnapshot: null };
+  const idx = opportunities.findIndex(o => o.id === oppId);
+  if (idx === -1) return { changed: false, opportunities, prevSnapshot: null };
 
-  const prevSnapshot = JSON.parse(JSON.stringify(target));
-  if (statusMap[action]) {
-    target.status = statusMap[action];
+  const orig = opportunities[idx];
+  const prevSnapshot = { ...orig, user: cloneOppUser(orig.user) };
+  if (Array.isArray(orig.deadlines)) {
+    prevSnapshot.deadlines = orig.deadlines.map(dl => (dl && typeof dl === "object" ? { ...dl } : dl));
+  }
+  if (Array.isArray(orig.weekly_hours)) {
+    prevSnapshot.weekly_hours = orig.weekly_hours.slice();
+  }
+  const target = { ...orig, user: orig.user ? { ...orig.user } : {} };
+  const next = opportunities.slice();
+  next[idx] = target;
+
+  if (nextStatus) {
+    target.status = nextStatus;
     target.user.status_updated_at = nowIso;
     if (action === "dismiss") {
       target.user.dismiss_reason = extra.reason || "暂不合适";
@@ -1074,17 +1316,22 @@ export function computeKaoyanSummary(stateData, today = todayYMD()) {
   const checklistDone = cw.checklist.filter(it => it.done).length;
   const checklistPct = checklistTotal > 0 ? Math.round((checklistDone / checklistTotal) * 100) : 0;
 
-  const examDaysLeft = isValidYmdDate(norm.target_exam_date) ? diffDays(norm.target_exam_date, today) : null;
+  const todayDays = parseYmdToDays(today);
+  const examDaysLeft = norm.target_exam_date && todayDays !== null
+    ? parseExactYmdDays(norm.target_exam_date) - todayDays
+    : null;
 
   // 临近客观日程（当前进行中或 7 天内临近）
-  const upcomingNotes = norm.schedule_notes
-    .map(n => {
-      const isActiveNow = today >= n.start && today <= n.end;
-      const daysUntil = diffDays(n.start, today);
-      return { ...n, isActiveNow, daysUntil };
-    })
-    .filter(n => n.isActiveNow || (n.daysUntil > 0 && n.daysUntil <= 7))
-    .sort((a, b) => a.start.localeCompare(b.start));
+  const upcomingNotes = [];
+  for (let i = 0; i < norm.schedule_notes.length; i++) {
+    const n = norm.schedule_notes[i];
+    const isActiveNow = today >= n.start && today <= n.end;
+    const daysUntil = todayDays !== null ? parseExactYmdDays(n.start) - todayDays : null;
+    if (isActiveNow || (daysUntil > 0 && daysUntil <= 7)) {
+      upcomingNotes.push({ ...n, isActiveNow, daysUntil });
+    }
+  }
+  upcomingNotes.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
 
   // 日历客观参考节点（无硬门禁概念）
   const calendarEvents = [];
@@ -1099,7 +1346,7 @@ export function computeKaoyanSummary(stateData, today = todayYMD()) {
       path: norm.links?.roadmap || "考研/planning/02_阶段规划与复盘.md",
     });
   }
-  if (isValidYmdDate(norm.target_exam_date)) {
+  if (norm.target_exam_date) {
     calendarEvents.push({
       id: "target-exam",
       date: norm.target_exam_date,
@@ -1129,20 +1376,23 @@ export function computeKaoyanSummary(stateData, today = todayYMD()) {
 
       const isUrgent = pt.status === "deep_red" || pt.status === "red";
       const isDue = !isUrgent && (pt.status === "yellow" || pt.status === "green") && pt.next_due_week !== null && pt.next_due_week <= nextWeekNum;
+      const statusMeta = KAOYAN_POINT_STATUSES[pt.status];
 
-      const queueItem = {
-        ...pt,
-        chapterId: ch.id,
-        chapterTitle: ch.title,
-        subject: ch.subject,
-        statusMeta: KAOYAN_POINT_STATUSES[pt.status],
-      };
-      if (isUrgent) urgentRed.push(queueItem);
-      else if (isDue) dueReview.push(queueItem);
+      if (isUrgent || isDue) {
+        const queueItem = {
+          ...pt,
+          chapterId: ch.id,
+          chapterTitle: ch.title,
+          subject: ch.subject,
+          statusMeta,
+        };
+        if (isUrgent) urgentRed.push(queueItem);
+        else dueReview.push(queueItem);
+      }
 
       return {
         ...pt,
-        statusMeta: KAOYAN_POINT_STATUSES[pt.status],
+        statusMeta,
         isUrgent,
         isDue,
       };
