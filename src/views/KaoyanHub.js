@@ -495,65 +495,67 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
       });
       details.appendChild(sumEl);
 
+      // 考点行一次性模板化生成，点击由列表级代理处理，避免逐行 createElement/闭包
       const ptList = el("div", "sh-ky-points");
+      const pointsById = new Map();
+      const pointRowsHtml = [];
       for (const pt of visiblePoints) {
+        pointsById.set(pt.id, pt);
         const meta = pt.statusMeta || KAOYAN_POINT_STATUSES.untested;
         const isPtOpen = uiState.kyActivePointId === pt.id;
-        const rowWrap = setKey(el("div", `sh-ky-point-row ${isPtOpen ? "is-open" : ""}`), `ky-pt-${pt.id}`);
-
         const rightMetaParts = [];
         if (pt.leitner_box > 0) rightMetaParts.push(`Box ${pt.leitner_box}`);
         if (pt.next_due_week !== null) rightMetaParts.push(formatDueWeek(pt.next_due_week));
         const subParts = [];
         if (pt.paper_ref) subParts.push(`ref: ${escapeHtml(pt.paper_ref)}`);
         if (pt.last_error) subParts.push(escapeHtml(pt.last_error));
-
-        const trigger = el("button", "sh-ky-point-trigger");
-        trigger.type = "button";
-        trigger.innerHTML = `
-          <div class="sh-ky-point-main">
-            <span class="sh-ky-point-name">
-              <span class="sh-ky-lamp sh-ky-lamp-${meta.tone}" aria-hidden="true"></span>
-              <span>${escapeHtml(pt.name)}</span>
-            </span>
-            ${rightMetaParts.length ? `<span class="sh-ky-point-meta-mono">${escapeHtml(rightMetaParts.join(" · "))}</span>` : ""}
-          </div>
-          ${subParts.length ? `<div class="sh-ky-point-sub">${subParts.join(" · ")}</div>` : ""}
-        `;
-        on(trigger, "click", () => {
-          uiState.kyActivePointId = isPtOpen ? null : pt.id;
-          callbacks.rerender();
-        });
-        rowWrap.appendChild(trigger);
-
-        // 点击考点原地展开微操作条（CSS Grid 0fr -> 1fr 平滑进场）
-        if (isPtOpen) {
-          const collapse = setKey(el("div", "sh-collapse is-open"), `ky-pt-act-${pt.id}`);
-          const microBar = el("div", "sh-collapse-inner sh-ky-point-actions");
-          if (pt.paper_ref) {
-            const copyRefBtn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", `${ICONS.copy(12)}<span>复制 ${escapeHtml(pt.paper_ref)}</span>`);
-            copyRefBtn.type = "button";
-            on(copyRefBtn, "click", () => copyTextSafe(pt.paper_ref, store, `已复制 ${pt.paper_ref}`));
-            microBar.appendChild(copyRefBtn);
-          }
-          const openExamMini = el("button", "sh-btn sh-btn-ghost sh-btn-sm", `${ICONS.fileText(12)}<span>打开周测卷</span>`);
-          openExamMini.type = "button";
-          on(openExamMini, "click", () => openWeeklyDoc(store, cw.exam_path, `${cw.week_id} 周测卷`));
-          microBar.appendChild(openExamMini);
-
-          const copyPtBtn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", "复制考点摘要");
-          copyPtBtn.type = "button";
-          on(copyPtBtn, "click", () => {
-            const snippet = `[${meta.label}] ${ch.subject}·${pt.name}${pt.paper_ref ? ` (${pt.paper_ref})` : ""}${pt.last_error ? ` — ${pt.last_error}` : ""}`;
-            copyTextSafe(snippet, store, "已复制考点摘要");
-          });
-          microBar.appendChild(copyPtBtn);
-          collapse.appendChild(microBar);
-          rowWrap.appendChild(collapse);
-        }
-
-        ptList.appendChild(rowWrap);
+        const ptIdAttr = escapeHtml(pt.id);
+        const actionsHtml = isPtOpen
+          ? [
+              `<div class="sh-collapse is-open" data-key="ky-pt-act-${ptIdAttr}">`,
+              `<div class="sh-collapse-inner sh-ky-point-actions">`,
+              pt.paper_ref
+                ? `<button type="button" class="sh-btn sh-btn-ghost sh-btn-sm" data-ky-action="copy-ref" data-ky-point="${ptIdAttr}">${ICONS.copy(12)}<span>复制 ${escapeHtml(pt.paper_ref)}</span></button>`
+                : "",
+              `<button type="button" class="sh-btn sh-btn-ghost sh-btn-sm" data-ky-action="open-exam">${ICONS.fileText(12)}<span>打开周测卷</span></button>`,
+              `<button type="button" class="sh-btn sh-btn-ghost sh-btn-sm" data-ky-action="copy-summary" data-ky-point="${ptIdAttr}">复制考点摘要</button>`,
+              `</div>`,
+              `</div>`,
+            ].join("")
+          : "";
+        pointRowsHtml.push([
+          `<div class="sh-ky-point-row${isPtOpen ? " is-open" : ""}" data-key="ky-pt-${ptIdAttr}">`,
+          `<button type="button" class="sh-ky-point-trigger" data-ky-action="toggle-point" data-ky-point="${ptIdAttr}">`,
+          `<div class="sh-ky-point-main">`,
+          `<span class="sh-ky-point-name"><span class="sh-ky-lamp sh-ky-lamp-${meta.tone}" aria-hidden="true"></span><span>${escapeHtml(pt.name)}</span></span>`,
+          rightMetaParts.length ? `<span class="sh-ky-point-meta-mono">${escapeHtml(rightMetaParts.join(" · "))}</span>` : "",
+          `</div>`,
+          subParts.length ? `<div class="sh-ky-point-sub">${subParts.join(" · ")}</div>` : "",
+          `</button>`,
+          actionsHtml,
+          `</div>`,
+        ].join(""));
       }
+      ptList.innerHTML = pointRowsHtml.join("");
+      on(ptList, "click", (ev) => {
+        const actionEl = ev?.target?.closest?.("button[data-ky-action]") || null;
+        if (!actionEl) return;
+        const action = actionEl.getAttribute?.("data-ky-action") || "";
+        const pt = pointsById.get(actionEl.getAttribute?.("data-ky-point") || "") || null;
+        if (action === "toggle-point") {
+          if (!pt) return;
+          uiState.kyActivePointId = uiState.kyActivePointId === pt.id ? null : pt.id;
+          callbacks.rerender();
+        } else if (action === "copy-ref") {
+          if (pt?.paper_ref) copyTextSafe(pt.paper_ref, store, `已复制 ${pt.paper_ref}`);
+        } else if (action === "open-exam") {
+          openWeeklyDoc(store, cw.exam_path, `${cw.week_id} 周测卷`);
+        } else if (action === "copy-summary" && pt) {
+          const meta = pt.statusMeta || KAOYAN_POINT_STATUSES.untested;
+          const snippet = `[${meta.label}] ${ch.subject}·${pt.name}${pt.paper_ref ? ` (${pt.paper_ref})` : ""}${pt.last_error ? ` — ${pt.last_error}` : ""}`;
+          copyTextSafe(snippet, store, "已复制考点摘要");
+        }
+      });
       details.appendChild(ptList);
       treeCard.appendChild(details);
     }
@@ -626,34 +628,49 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
       if (!items.length) return;
       const acc = setKey(el("details", "sh-details sh-ky-accordion"), `ky-acc-${stateKey}`);
       if (uiState[stateKey]) acc.open = true;
+      // 折叠手风琴默认不构造行，首次展开时再按 live DOM 列表生成
+      const list = el("div", "sh-ky-points");
+      const buildRows = (liveList) => {
+        if (liveList.children && liveList.children.length) return;
+        const rowsHtml = [];
+        for (const pt of items) {
+          const meta = pt.statusMeta;
+          const subParts = [escapeHtml(pt.subject)];
+          if (pt.paper_ref) subParts.push(`ref: ${escapeHtml(pt.paper_ref)}`);
+          if (pt.last_error) subParts.push(escapeHtml(pt.last_error));
+          rowsHtml.push(`
+            <div class="sh-ky-point-row">
+              <div class="sh-item-main">
+                <div class="sh-ky-point-main">
+                  <span class="sh-ky-point-name">
+                    <span class="sh-ky-lamp sh-ky-lamp-${meta.tone}" aria-hidden="true"></span>
+                    <span>${escapeHtml(pt.name)}</span>
+                  </span>
+                  <span class="sh-ky-point-meta-mono">Box ${pt.leitner_box}${pt.next_due_week !== null ? ` · ${escapeHtml(formatDueWeek(pt.next_due_week))}` : ""}</span>
+                </div>
+                <div class="sh-ky-point-sub">${subParts.join(" · ")}</div>
+              </div>
+            </div>
+          `);
+        }
+        liveList.innerHTML = rowsHtml.join("");
+      };
+      const fillLive = (ev) => {
+        const liveAcc = ev?.currentTarget || acc;
+        const liveList = liveAcc?.querySelector?.(".sh-ky-points") || list;
+        buildRows(liveList);
+      };
+      on(acc, "click", fillLive);
       on(acc, "toggle", (ev) => {
-        uiState[stateKey] = Boolean((ev?.currentTarget || acc).open);
+        const liveAcc = ev?.currentTarget || acc;
+        uiState[stateKey] = Boolean(liveAcc.open);
+        if (liveAcc.open) fillLive(ev);
       });
       acc.appendChild(
         el("summary", "sh-details-sum sh-ky-ch-sum", `<span><span class="sh-ky-ch-chevron" aria-hidden="true">▸</span> ${escapeHtml(title)}</span><span class="sh-muted-tag">${items.length}</span>`)
       );
-      const list = el("div", "sh-ky-points");
-      for (const pt of items) {
-        const meta = pt.statusMeta;
-        const row = el("div", "sh-ky-point-row");
-        const subParts = [escapeHtml(pt.subject)];
-        if (pt.paper_ref) subParts.push(`ref: ${escapeHtml(pt.paper_ref)}`);
-        if (pt.last_error) subParts.push(escapeHtml(pt.last_error));
-        row.innerHTML = `
-          <div class="sh-item-main">
-            <div class="sh-ky-point-main">
-              <span class="sh-ky-point-name">
-                <span class="sh-ky-lamp sh-ky-lamp-${meta.tone}" aria-hidden="true"></span>
-                <span>${escapeHtml(pt.name)}</span>
-              </span>
-              <span class="sh-ky-point-meta-mono">Box ${pt.leitner_box}${pt.next_due_week !== null ? ` · ${escapeHtml(formatDueWeek(pt.next_due_week))}` : ""}</span>
-            </div>
-            <div class="sh-ky-point-sub">${subParts.join(" · ")}</div>
-          </div>
-        `;
-        list.appendChild(row);
-      }
       acc.appendChild(list);
+      if (acc.open) buildRows(list);
       queueCard.appendChild(acc);
     };
 

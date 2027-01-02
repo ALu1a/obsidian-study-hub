@@ -778,3 +778,111 @@ test("Kaoyan regressions: paper_marks draft survives rerender, copy uses live dr
   const kaoyanIdx = css.indexOf(".sh-bar-fill-kaoyan");
   assert.ok(baseIdx !== -1 && kaoyanIdx !== -1 && kaoyanIdx > baseIdx, ".sh-bar-fill-kaoyan must come after .sh-bar-fill");
 });
+
+test("KaoyanHub lazy/batched point rows: delegated micro-actions and deferred repair-accordion rows", () => {
+  let rerenderCount = 0;
+  const opened = [];
+  const store = {
+    state: {
+      loaded: true,
+      today: "2027-01-22",
+      clozeMode: false,
+      courses: [],
+      homeworks: { todo: [], done: [] },
+      opportunities: [],
+      preferences: { weekly_hours_cap: 6 },
+      studyProgress: { mockRuns: [], questions: {} },
+      mockTimer: { active: false },
+      kaoyanState: SAMPLE_STATE,
+      readFailedPaths: {},
+    },
+    getActiveWeeklyHours: () => 0,
+    openFile: (p) => opened.push(p),
+    hasFile: () => true,
+    refresh: () => {},
+    toggleKaoyanChecklistItem: async () => true,
+    setKaoyanWeekMode: async () => true,
+    saveKaoyanPaperMarks: async () => true,
+    _notify: () => {},
+  };
+  const callbacks = {
+    switchTab: () => {},
+    rerender: () => { rerenderCount++; },
+    toggleCloze: () => {},
+    startQuiz: () => {},
+  };
+  const fakeAction = (action, pointId = "") => {
+    const attrs = { "data-ky-action": action };
+    if (pointId) attrs["data-ky-point"] = pointId;
+    const btn = {
+      getAttribute: (k) => (k in attrs ? attrs[k] : null),
+      closest: (sel) => (sel === "button[data-ky-action]" ? btn : null),
+    };
+    return btn;
+  };
+
+  const uiState = {};
+  const kyEl = createMockElement("div");
+  renderKaoyanHub(kyEl, store, uiState, callbacks);
+
+  const treeLists = kyEl.querySelectorAll(".sh-ky-points");
+  const ch02List = treeLists.find(l => (l.innerHTML || "").includes('data-key="ky-pt-M02-01"'));
+  assert.ok(ch02List, "expected chapter 2 point list markup");
+  assert.match(ch02List.innerHTML, /data-ky-action="toggle-point"/);
+  assert.match(ch02List.innerHTML, /data-key="ky-pt-M02-01"/);
+  assert.match(ch02List.innerHTML, /分段函数在分界点的可导性判定/);
+
+  const accs = kyEl.querySelectorAll(".sh-ky-accordion");
+  assert.equal(accs.length, 2);
+  for (const acc of accs) {
+    const list = acc.querySelector(".sh-ky-points");
+    assert.ok(list);
+    assert.equal(list.children.length, 0, "collapsed accordion must not construct point rows");
+  }
+
+  const deferredAcc = accs[0];
+  deferredAcc.open = true;
+  deferredAcc.dispatch("toggle", { currentTarget: deferredAcc });
+  assert.equal(uiState.kyDeferredOpen, true);
+  assert.match(deferredAcc.querySelector(".sh-ky-points").innerHTML, /隐函数求导与切线方程/);
+
+  const triggerClick = { target: fakeAction("toggle-point", "M02-01") };
+  ch02List.dispatch("click", triggerClick);
+  assert.equal(uiState.kyActivePointId, "M02-01");
+  assert.equal(rerenderCount, 1);
+  ch02List.dispatch("click", triggerClick);
+  assert.equal(uiState.kyActivePointId, null);
+
+  uiState.kyActivePointId = "M02-01";
+  const activeEl = createMockElement("div");
+  renderKaoyanHub(activeEl, store, uiState, callbacks);
+  const activeList = activeEl.querySelectorAll(".sh-ky-points").find(l => (l.innerHTML || "").includes('data-key="ky-pt-M02-01"'));
+  assert.match(activeList.innerHTML, /sh-collapse is-open/);
+  assert.match(activeList.innerHTML, /data-ky-action="copy-ref"/);
+  assert.match(activeList.innerHTML, /data-ky-action="open-exam"/);
+  assert.match(activeList.innerHTML, /data-ky-action="copy-summary"/);
+
+  activeList.dispatch("click", { target: fakeAction("open-exam") });
+  assert.deepEqual(opened, ["考研/weekly/W03_Exam.md"]);
+
+  let copied = "";
+  const origExec = globalThis.document.execCommand;
+  globalThis.document.execCommand = () => {
+    const ta = globalThis.document.body.children[globalThis.document.body.children.length - 1];
+    copied = ta.value;
+    return true;
+  };
+  try {
+    activeList.dispatch("click", { target: fakeAction("copy-ref", "M02-01") });
+  } finally {
+    globalThis.document.execCommand = origExec;
+  }
+  assert.equal(copied, "W03-B2");
+
+  const openUi = { kyDueReviewOpen: true };
+  const openEl = createMockElement("div");
+  renderKaoyanHub(openEl, store, openUi, callbacks);
+  const dueAcc = openEl.querySelectorAll(".sh-ky-accordion")[1];
+  assert.equal(dueAcc.open, true);
+  assert.match(dueAcc.querySelector(".sh-ky-points").innerHTML, /变限积分极限与洛必达适用条件/);
+});
