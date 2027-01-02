@@ -632,3 +632,34 @@ test("P2: shell keeps the same topbar, navigation, and tab nodes across render a
   assert.equal(kaoyanEntry.btn.classList.contains("is-active"), true);
   shell.destroy();
 });
+
+test("mock ticker updates countdown labels inside mounted shells", async (t) => {
+  const { plugin } = createLoadedPlugin(t);
+  await plugin.onload();
+  plugin.store.state.mockTimer = {
+    active: true,
+    running: true,
+    durationSec: 7200,
+    startedAt: Date.now(),
+    pausedElapsed: 0,
+    alertedZero: false,
+  };
+
+  const makeLabel = (attr) => ({
+    textContent: "",
+    hasAttribute: (name) => name === attr,
+  });
+  const clockA = makeLabel("data-sh-clock");
+  const elapsedA = makeLabel("data-sh-elapsed-min");
+  const clockB = makeLabel("data-sh-clock");
+  plugin._shells = new Set([
+    { _rootEl: { querySelectorAll: () => [clockA, elapsedA] }, destroy() {} },
+    { _rootEl: { querySelectorAll: () => [clockB] }, destroy() {} },
+  ]);
+
+  plugin._onMockTick();
+
+  assert.match(clockA.textContent, /^\d{2}:\d{2}:\d{2}$/);
+  assert.equal(elapsedA.textContent, "已用 0 分钟");
+  assert.equal(clockB.textContent, clockA.textContent);
+});

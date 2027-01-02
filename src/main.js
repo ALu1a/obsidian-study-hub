@@ -811,12 +811,13 @@ export default class StudyHubPlugin extends Plugin {
     if (mt.running) {
       const clockText = formatClock(remain);
       const elapsedMinText = `已用 ${Math.floor(elapsed / 60)} 分钟`;
-      document.querySelectorAll(".sh-root [data-sh-clock]").forEach((el) => {
-        el.textContent = clockText;
-      });
-      document.querySelectorAll(".sh-root [data-sh-elapsed-min]").forEach((el) => {
-        el.textContent = elapsedMinText;
-      });
+      for (const shell of this._shells || []) {
+        const rootEl = shell?._rootEl;
+        if (!rootEl || typeof rootEl.querySelectorAll !== "function") continue;
+        for (const el of rootEl.querySelectorAll("[data-sh-clock], [data-sh-elapsed-min]")) {
+          el.textContent = el.hasAttribute("data-sh-clock") ? clockText : elapsedMinText;
+        }
+      }
       this._updateStatusBar();
     }
   }
