@@ -494,9 +494,9 @@ class StudyHubShell {
     if (canMorph) {
       const scratch = document.createElement("div");
       this._renderActiveViewInto(scratch, callbacks);
-      flipMove(this._bodyEl, "[data-key]", () => {
-        patchChildren(this._bodyEl, Array.from(scratch.children));
-      });
+      flipMove(this._bodyEl, "[data-key]", (captureLayout) => {
+        patchChildren(this._bodyEl, Array.from(scratch.children), captureLayout);
+      }, { lazy: true });
     } else {
       const swapView = () => {
         this._bodyEl.empty();

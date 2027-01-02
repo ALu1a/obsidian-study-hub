@@ -129,11 +129,100 @@ function syncLiveProps(fromEl, toEl, focusedEditable) {
 /**
  * 轻量真实 DOM 增量差分（保留节点身份、焦点/IME 组合态与 CSS transition）
  */
-export function patchChildren(parentEl, nextNodes) {
+function keyedOrderChanged(existingChildren, nextList) {
+  let i = 0;
+  for (const nextEl of nextList) {
+    const nextKey = getKey(nextEl);
+    if (!nextKey) continue;
+    while (i < existingChildren.length && !getKey(existingChildren[i])) i++;
+    if (i >= existingChildren.length || getKey(existingChildren[i]) !== nextKey) return true;
+    i++;
+  }
+  while (i < existingChildren.length && !getKey(existingChildren[i])) i++;
+  return i < existingChildren.length;
+}
+
+function elementHasKeyedOrderChange(fromEl, toEl) {
+  if (!fromEl || !toEl || fromEl === toEl) return false;
+  if (isFocusedEditable(fromEl)) return false;
+  if (typeof fromEl.isEqualNode === "function" && fromEl.isEqualNode(toEl)) {
+    return false;
+  }
+
+  const fromElKids = fromEl.children ? fromEl.children.length : 0;
+  const toElKids = toEl.children ? toEl.children.length : 0;
+  if (fromElKids === 0 && toElKids === 0) return false;
+
+  if (hasNonEmptyTextNodes(fromEl) || hasNonEmptyTextNodes(toEl)) {
+    if (keyedOrderChanged(Array.from(fromEl.children || []), Array.from(toEl.children || []))) {
+      return true;
+    }
+    const curNodes = Array.from(fromEl.childNodes || []);
+    const nextNodes = Array.from(toEl.childNodes || []);
+    const len = Math.min(curNodes.length, nextNodes.length);
+    for (let i = 0; i < len; i++) {
+      const cur = curNodes[i];
+      const next = nextNodes[i];
+      if (cur.nodeType === 1 && next.nodeType === 1 && cur.tagName === next.tagName && getKey(cur) === getKey(next)) {
+        if (elementHasKeyedOrderChange(cur, next)) return true;
+      }
+    }
+    return false;
+  }
+
+  return hasAnyKeyedOrderChange(fromEl, toEl.children);
+}
+
+function childrenHaveKeyedOrderChange(existingChildren, nextList) {
+  if (keyedOrderChanged(existingChildren, nextList)) return true;
+
+  const existingByKey = new Map();
+  const unkeyedPool = [];
+  for (const ch of existingChildren) {
+    const k = getKey(ch);
+    if (k) existingByKey.set(k, ch);
+    else unkeyedPool.push(ch);
+  }
+
+  let unkeyedIdx = 0;
+  for (const nextEl of nextList) {
+    const key = getKey(nextEl);
+    let match = null;
+    if (key) {
+      match = existingByKey.get(key) || null;
+      if (match) existingByKey.delete(key);
+    } else {
+      while (unkeyedIdx < unkeyedPool.length) {
+        const cand = unkeyedPool[unkeyedIdx++];
+        if (!getKey(cand) && cand.tagName === nextEl.tagName) {
+          match = cand;
+          break;
+        }
+      }
+    }
+    if (match && match.tagName === nextEl.tagName && elementHasKeyedOrderChange(match, nextEl)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function hasAnyKeyedOrderChange(parentEl, nextNodes) {
+  if (!parentEl) return false;
+  return childrenHaveKeyedOrderChange(Array.from(parentEl.children || []), Array.from(nextNodes || []));
+}
+
+export function patchChildren(parentEl, nextNodes, captureLayout) {
   if (!parentEl) return;
   const nextList = Array.from(nextNodes || []);
 
   const existingChildren = Array.from(parentEl.children || []);
+  // 写前只读预检：若任意一层 keyed 顺序变化，在首次真实 DOM 写入之前一次性触发快照，
+  // 避免嵌套兄弟节点漏测与多列表读写交错；全树顺序未变时零扫描、零测量。
+  if (typeof captureLayout === "function" && childrenHaveKeyedOrderChange(existingChildren, nextList)) {
+    captureLayout();
+  }
+
   const existingByKey = new Map();
   const unkeyedPool = [];
   for (const ch of existingChildren) {
@@ -267,10 +356,49 @@ function patchChildNodes(parentEl, nextNodes) {
 
 /**
  * 原生 FLIP 列表滑位（纯 GPU transform 驱动，180ms 强减速曲线）
+ * lazy: mutateFn(captureLayout) 在首次真实 DOM 写入前调用 captureLayout()，
+ * 按 selector 一次性完成全部节点快照（以 DOM 节点作 Map key，避免重复 key 冲突）；
+ * 若全树 keyed 顺序均未变化则零 querySelectorAll / getBoundingClientRect。
  */
-export function flipMove(containerEl, selector, mutateFn, { duration = 180 } = {}) {
+export function flipMove(containerEl, selector, mutateFn, { duration = 180, lazy = false } = {}) {
   if (!containerEl || prefersReducedMotion() || typeof containerEl.querySelectorAll !== "function") {
     mutateFn();
+    return;
+  }
+
+  const animateMoved = (entries) => {
+    for (const [node, prev] of entries) {
+      if (typeof containerEl.contains === "function" && !containerEl.contains(node)) continue;
+      if (typeof node.getBoundingClientRect !== "function" || typeof node.animate !== "function") continue;
+      const next = node.getBoundingClientRect();
+      const dx = prev.left - next.left;
+      const dy = prev.top - next.top;
+      if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
+        node.animate(
+          [
+            { transform: `translate3d(${dx}px, ${dy}px, 0)` },
+            { transform: "translate3d(0, 0, 0)" },
+          ],
+          { duration, easing: "cubic-bezier(0.23, 1, 0.32, 1)" }
+        );
+      }
+    }
+  };
+
+  if (lazy) {
+    let firstRects = null;
+    const captureLayout = () => {
+      if (firstRects) return;
+      firstRects = new Map();
+      for (const node of containerEl.querySelectorAll(selector)) {
+        if (typeof node.getBoundingClientRect === "function") {
+          firstRects.set(node, node.getBoundingClientRect());
+        }
+      }
+    };
+    mutateFn(captureLayout);
+    if (!firstRects || !firstRects.size) return;
+    animateMoved(firstRects);
     return;
   }
 
@@ -285,23 +413,13 @@ export function flipMove(containerEl, selector, mutateFn, { duration = 180 } = {
   mutateFn();
 
   if (!firstRects.size) return;
+  const entries = [];
   for (const node of containerEl.querySelectorAll(selector)) {
     const k = getKey(node);
     const prev = k ? firstRects.get(k) : null;
-    if (!prev || typeof node.getBoundingClientRect !== "function" || typeof node.animate !== "function") continue;
-    const next = node.getBoundingClientRect();
-    const dx = prev.left - next.left;
-    const dy = prev.top - next.top;
-    if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
-      node.animate(
-        [
-          { transform: `translate3d(${dx}px, ${dy}px, 0)` },
-          { transform: "translate3d(0, 0, 0)" },
-        ],
-        { duration, easing: "cubic-bezier(0.23, 1, 0.32, 1)" }
-      );
-    }
+    if (prev) entries.push([node, prev]);
   }
+  animateMoved(entries);
 }
 
 /**
