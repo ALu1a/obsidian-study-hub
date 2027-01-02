@@ -8,7 +8,6 @@ import {
   parseQuestionBank,
   parseMockExamMeta,
   parseHomeworkIndex,
-  matchHomeworkCourse,
   splitCleanLines,
   findHeadingRange,
   insertAtSectionTop,
@@ -35,6 +34,47 @@ const PATHS = {
   studyProgressFile: "复习/data/study-progress.json",
   kaoyanStateFile: "考研/data/kaoyan-state.json",
 };
+
+const FIXED_PATHS = new Set(Object.values(PATHS));
+const QUESTION_BANK_CONCURRENCY = 8;
+
+function buildPendingHwCounts(hwTodo) {
+  const counts = new Map();
+  for (let i = 0; i < hwTodo.length; i++) {
+    const h = hwTodo[i];
+    if (h.completed) continue;
+    const hw = String(h.course || "").trim();
+    if (!hw) continue;
+    counts.set(hw, (counts.get(hw) || 0) + 1);
+  }
+  return counts;
+}
+
+function getPendingHwCount(counts, courseKey, displayName) {
+  const key = String(courseKey || "").trim();
+  const disp = String(displayName || "").trim();
+  let total = 0;
+  if (key) total += counts.get(key) || 0;
+  if (disp && disp !== key) total += counts.get(disp) || 0;
+  return total;
+}
+
+function computeQStats(qs, progressMap, mustCountHint = null) {
+  const needMust = typeof mustCountHint !== "number";
+  let must = needMust ? 0 : mustCountHint;
+  let mastered = 0;
+  let fuzzy = 0;
+  let wrong = 0;
+  for (let i = 0; i < qs.length; i++) {
+    const q = qs[i];
+    if (needMust && q.priority === "must") must++;
+    const st = progressMap[q.id]?.state;
+    if (st === "mastered") mastered++;
+    else if (st === "fuzzy") fuzzy++;
+    else if (st === "wrong") wrong++;
+  }
+  return { total: qs.length, must, mastered, fuzzy, wrong };
+}
 
 const DEFAULT_PREFS = {
   schema_version: 3,
@@ -110,8 +150,11 @@ export class StudyHubStore {
     this.persistence = persistence;
     this.listeners = new Set();
     this.undoListeners = new Set();
-    this.questionCache = new Map(); // path -> { mtime, questions }
-    this.mockCache = new Map();     // path -> { mtime, meta }
+    this.questionCache = new Map(); // path -> { mtime, size, questions, mustCount }
+    this._qStatsCache = new Map();  // path -> { progressGen, progressRef, questionsRef, qStats }
+    this.mockCache = new Map();     // path -> { mtime, size, meta }
+    this._verifiedDirs = new Set();
+    this._progressGen = 0;
     this._writeQueues = new Map();  // path -> Promise
     this._writingPaths = new Map(); // path -> { count, lastWriteAt }
     this._refreshGen = 0;
@@ -370,6 +413,7 @@ export class StudyHubStore {
     let cur = "";
     for (const seg of parts) {
       cur = cur ? `${cur}/${seg}` : seg;
+      if (this._verifiedDirs.has(cur)) continue;
       if (!(await adapter.exists(cur))) {
         try {
           await adapter.mkdir(cur);
@@ -377,6 +421,7 @@ export class StudyHubStore {
           // ignore race
         }
       }
+      this._verifiedDirs.add(cur);
     }
   }
 
@@ -396,8 +441,17 @@ export class StudyHubStore {
       if (!merged) {
         return { ok: false, aborted: true };
       }
-      await this._ensureParentDir(path);
-      await this.app.vault.adapter.write(path, JSON.stringify(merged, null, 2) + "\n");
+      if (diskRes.status === "missing") {
+        await this._ensureParentDir(path);
+      }
+      const payload = JSON.stringify(merged, null, 2) + "\n";
+      try {
+        await this.app.vault.adapter.write(path, payload);
+      } catch (_) {
+        this._verifiedDirs.clear();
+        await this._ensureParentDir(path);
+        await this.app.vault.adapter.write(path, payload);
+      }
       return { ok: true, data: merged };
     });
   }
@@ -470,22 +524,35 @@ export class StudyHubStore {
     this.state.today = today;
     this.state.homeworks = hwRes.homeworks;
     this.state.hwLoadError = hwRes.hwLoadError;
-    this.state.studyProgress = spRes.studyProgress;
+    this._setStudyProgress(spRes.studyProgress);
     this.state.opportunities = oppRes.opportunities;
     this.state.preferences = oppRes.preferences;
     this.state.profileSnapshot = oppRes.profileSnapshot;
     this.state.insights = oppRes.insights;
     this.state.kaoyanState = kyRes.kaoyanState;
 
-    const courseRes = await this._computeCourses();
+    const files = this.app.vault.getMarkdownFiles();
+    const courseRes = await this._computeCourses(files);
     if (gen !== this._refreshGen) return false;
 
     this._applyReadErrorChanges(courseRes);
+    this._pruneCourseCaches(courseRes.activeBankPaths, courseRes.activeMockPaths);
     this.state.courses = courseRes.courses;
-    this._loadReportsList();
+    this._loadReportsList(files);
     this.state.loaded = true;
     this.emit();
     return true;
+  }
+
+  _setStudyProgress(progress) {
+    this.state.studyProgress = progress;
+    this._progressGen++;
+  }
+
+  _applyHomeworkContent(content) {
+    this.state.homeworks = parseHomeworkIndex(content);
+    this.state.hwLoadError = false;
+    this._clearReadError(PATHS.hwIndex);
   }
 
   async _loadKaoyanData(commit = true) {
@@ -556,7 +623,7 @@ export class StudyHubStore {
       const errors = [];
       if (commit) {
         this._clearReadError(PATHS.studyProgressFile);
-        this.state.studyProgress = data;
+        this._setStudyProgress(data);
       }
       return { studyProgress: data, cleared, errors };
     }
@@ -566,7 +633,7 @@ export class StudyHubStore {
       const errors = [];
       if (commit) {
         this._clearReadError(PATHS.studyProgressFile);
-        this.state.studyProgress = empty;
+        this._setStudyProgress(empty);
       }
       return { studyProgress: empty, cleared, errors };
     }
@@ -628,8 +695,7 @@ export class StudyHubStore {
     return { opportunities, preferences, profileSnapshot, insights, cleared, errors };
   }
 
-  _loadReportsList() {
-    const files = this.app.vault.getMarkdownFiles();
+  _loadReportsList(files = this.app.vault.getMarkdownFiles()) {
     const recent = [];
     const archived = [];
     for (const f of files) {
@@ -652,20 +718,120 @@ export class StudyHubStore {
     this.state.archivedReports = archived;
   }
 
-  async _computeCourses() {
-    const files = this.app.vault.getMarkdownFiles();
-    const courseFiles = files.filter(
-      f => /^复习\/[^/]+\/00_课程档案\.md$/.test(f.path) && !f.path.startsWith("复习/归档/")
-    );
-    const hwTodo = this.state.homeworks.todo || [];
-    const progressMap = this.state.studyProgress.questions || {};
+  _pruneCourseCaches(activeBankPaths, activeMockPaths) {
+    for (const p of this.questionCache.keys()) {
+      if (!activeBankPaths.has(p)) this.questionCache.delete(p);
+    }
+    for (const p of this._qStatsCache.keys()) {
+      if (!activeBankPaths.has(p)) this._qStatsCache.delete(p);
+    }
+    for (const p of this.mockCache.keys()) {
+      if (!activeMockPaths.has(p)) this.mockCache.delete(p);
+    }
+    if (this.state.readFailedPaths) {
+      for (const p of Object.keys(this.state.readFailedPaths)) {
+        if (!FIXED_PATHS.has(p) && !activeBankPaths.has(p)) {
+          this._clearReadError(p);
+        }
+      }
+    }
+  }
 
-    const courses = [];
+  _recomputeCourseHomeworkCounts() {
+    const hwCounts = buildPendingHwCounts(this.state.homeworks.todo || []);
+    let changed = false;
+    const nextCourses = this.state.courses.map((c) => {
+      const pendingHwCount = getPendingHwCount(hwCounts, c.course, c.displayName);
+      const canArchive = !this.state.hwLoadError && c.examPassed && pendingHwCount === 0;
+      if (c.pendingHwCount === pendingHwCount && c.canArchive === canArchive) return c;
+      changed = true;
+      return { ...c, pendingHwCount, canArchive };
+    });
+    if (changed) this.state.courses = nextCourses;
+  }
+
+  _recomputeCourseQuestionStats() {
+    const progressMap = this.state.studyProgress.questions || {};
+    let changed = false;
+    const nextCourses = this.state.courses.map((c) => {
+      const bankPath = c.questionBankPath;
+      if (!bankPath) return c;
+      const cached = this.questionCache.get(bankPath);
+      if (!cached || !Array.isArray(cached.questions)) return c;
+      const qStats = computeQStats(cached.questions, progressMap, cached.mustCount);
+      this._qStatsCache.set(bankPath, {
+        progressGen: this._progressGen,
+        progressRef: progressMap,
+        questionsRef: cached.questions,
+        qStats,
+      });
+      const prev = c.qStats;
+      if (
+        prev &&
+        prev.total === qStats.total &&
+        prev.must === qStats.must &&
+        prev.mastered === qStats.mastered &&
+        prev.fuzzy === qStats.fuzzy &&
+        prev.wrong === qStats.wrong
+      ) {
+        return c;
+      }
+      changed = true;
+      return { ...c, qStats };
+    });
+    if (changed) this.state.courses = nextCourses;
+  }
+
+  async _computeCourses(files = this.app.vault.getMarkdownFiles()) {
+    const courseFiles = [];
+    const folderAssets = new Map();
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      const p = f.path;
+      if (!p.startsWith("复习/") || p.startsWith("复习/归档/")) continue;
+      const firstSlash = p.indexOf("/", 3);
+      if (firstSlash === -1) continue;
+      const folder = p.slice(0, firstSlash);
+      const rest = p.slice(firstSlash + 1);
+      if (rest === "00_课程档案.md") {
+        courseFiles.push(f);
+        continue;
+      }
+      const isNote = p.includes("/notes/");
+      const isQuestion = p.includes("/questions/");
+      if (!isNote && !isQuestion) continue;
+      let assets = folderAssets.get(folder);
+      if (!assets) {
+        assets = { textbookNote: null, summaryNote: null, questionBank: null, mockExam: null };
+        folderAssets.set(folder, assets);
+      }
+      const bn = f.basename;
+      if (isNote) {
+        if (!assets.textbookNote && bn.includes("教材")) assets.textbookNote = f;
+        if (!assets.summaryNote && bn.includes("复习资料总整理")) assets.summaryNote = f;
+      }
+      if (isQuestion) {
+        if (!assets.questionBank && bn.includes("刷题总汇")) assets.questionBank = f;
+        if (!assets.mockExam && bn.includes("全真模拟卷")) assets.mockExam = f;
+      }
+    }
+
+    const hwCounts = buildPendingHwCounts(this.state.homeworks.todo || []);
+    const progressMap = this.state.studyProgress.questions || {};
+    const now = new Date();
+    const progressGen = this._progressGen;
+
+    const courses = new Array(courseFiles.length);
+    const bankTasks = [];
+    const activeBankPaths = new Set();
+    const activeMockPaths = new Set();
     const cleared = [];
     const errors = [];
-    for (const f of courseFiles) {
+
+    for (let i = 0; i < courseFiles.length; i++) {
+      const f = courseFiles[i];
       const folder = f.path.slice(0, f.path.lastIndexOf("/"));
-      const folderName = folder.split("/")[1];
+      const folderName = folder.slice(3);
       const courseKey = folderName;
       const fm = this.app.metadataCache.getFileCache(f)?.frontmatter || {};
       const displayName = String(fm.exam_name || fm.course || fm.title || folderName).trim();
@@ -674,40 +840,21 @@ export class StudyHubStore {
       const examRoom = fm.exam_room ? String(fm.exam_room) : "";
       const examType = fm.exam_type ? String(fm.exam_type) : "闭卷";
 
-      // Discover linked notes & question files inside this course folder
-      const subFiles = files.filter(sf => sf.path.startsWith(`${folder}/`));
-      const textbookNote = subFiles.find(sf => sf.path.includes("/notes/") && sf.basename.includes("教材"));
-      const summaryNote = subFiles.find(sf => sf.path.includes("/notes/") && sf.basename.includes("复习资料总整理"));
-      const questionBank = subFiles.find(sf => sf.path.includes("/questions/") && sf.basename.includes("刷题总汇"));
-      const mockExam = subFiles.find(sf => sf.path.includes("/questions/") && sf.basename.includes("全真模拟卷"));
+      const assets = folderAssets.get(folder);
+      const textbookNote = assets ? assets.textbookNote : null;
+      const summaryNote = assets ? assets.summaryNote : null;
+      const questionBank = assets ? assets.questionBank : null;
+      const mockExam = assets ? assets.mockExam : null;
 
-      let qStats = { total: 0, must: 0, mastered: 0, fuzzy: 0, wrong: 0 };
-      if (questionBank) {
-        try {
-          const qs = await this.getQuestionsForCourse(courseKey, questionBank.path);
-          cleared.push(questionBank.path);
-          qStats.total = qs.length;
-          for (const q of qs) {
-            if (q.priority === "must") qStats.must++;
-            const st = progressMap[q.id]?.state;
-            if (st === "mastered") qStats.mastered++;
-            else if (st === "fuzzy") qStats.fuzzy++;
-            else if (st === "wrong") qStats.wrong++;
-          }
-        } catch (e) {
-          console.warn("[study-hub] load question bank failed:", questionBank.path, e);
-          errors.push({ path: questionBank.path, error: e?.message || String(e) });
-        }
-      }
+      if (questionBank) activeBankPaths.add(questionBank.path);
+      if (mockExam) activeMockPaths.add(mockExam.path);
 
       // Detect archive readiness: no-exam courses treat examPassed as true; missing/failed hwIndex blocks archive
-      const examPassed = !examDate ? true : isExamFinished(examDate, examTime, new Date());
-      const pendingHwCount = hwTodo.filter(
-        h => !h.completed && matchHomeworkCourse(h.course, { courseKey, displayName })
-      ).length;
+      const examPassed = !examDate ? true : isExamFinished(examDate, examTime, now);
+      const pendingHwCount = getPendingHwCount(hwCounts, courseKey, displayName);
       const canArchive = !this.state.hwLoadError && examPassed && pendingHwCount === 0;
 
-      courses.push({
+      const course = {
         course: courseKey,
         displayName,
         archivePath: f.path,
@@ -719,11 +866,54 @@ export class StudyHubStore {
         summaryPath: summaryNote ? summaryNote.path : null,
         questionBankPath: questionBank ? questionBank.path : null,
         mockExamPath: mockExam ? mockExam.path : null,
-        qStats,
+        qStats: { total: 0, must: 0, mastered: 0, fuzzy: 0, wrong: 0 },
         pendingHwCount,
         examPassed,
         canArchive,
-      });
+      };
+      courses[i] = course;
+      if (questionBank) {
+        bankTasks.push({ course, courseKey, questionBank });
+      }
+    }
+
+    if (bankTasks.length > 0) {
+      let nextIdx = 0;
+      const workerCount = Math.min(QUESTION_BANK_CONCURRENCY, bankTasks.length);
+      const runWorker = async () => {
+        while (nextIdx < bankTasks.length) {
+          const { course, courseKey, questionBank } = bankTasks[nextIdx++];
+          try {
+            const qs = await this._getQuestionsForCourseFile(courseKey, questionBank);
+            cleared.push(questionBank.path);
+            const cachedEntry = this.questionCache.get(questionBank.path);
+            const statsCached = this._qStatsCache.get(questionBank.path);
+            if (
+              statsCached &&
+              statsCached.progressGen === progressGen &&
+              statsCached.progressRef === progressMap &&
+              statsCached.questionsRef === qs
+            ) {
+              course.qStats = statsCached.qStats;
+            } else {
+              const qStats = computeQStats(qs, progressMap, cachedEntry?.mustCount);
+              this._qStatsCache.set(questionBank.path, {
+                progressGen,
+                progressRef: progressMap,
+                questionsRef: qs,
+                qStats,
+              });
+              course.qStats = qStats;
+            }
+          } catch (e) {
+            console.warn("[study-hub] load question bank failed:", questionBank.path, e);
+            errors.push({ path: questionBank.path, error: e?.message || String(e) });
+          }
+        }
+      };
+      const workers = [];
+      for (let w = 0; w < workerCount; w++) workers.push(runWorker());
+      await Promise.all(workers);
     }
 
     courses.sort(
@@ -731,36 +921,53 @@ export class StudyHubStore {
         (a.examDate || "9999-99-99").localeCompare(b.examDate || "9999-99-99") ||
         a.course.localeCompare(b.course)
     );
-    return { courses, cleared, errors };
+    return { courses, cleared, errors, activeBankPaths, activeMockPaths };
   }
 
   async _loadCourses() {
     const courseRes = await this._computeCourses();
     this._applyReadErrorChanges(courseRes);
+    this._pruneCourseCaches(courseRes.activeBankPaths, courseRes.activeMockPaths);
     this.state.courses = courseRes.courses;
+  }
+
+  async _getQuestionsForCourseFile(courseName, f) {
+    if (!f) return [];
+    const path = f.path;
+    const mtime = f.stat ? f.stat.mtime : 0;
+    const size = f.stat && f.stat.size != null ? f.stat.size : null;
+    const cached = this.questionCache.get(path);
+    if (cached && cached.mtime === mtime && (size === null || cached.size === size)) {
+      return cached.questions;
+    }
+    const md = await this.app.vault.cachedRead(f);
+    const questions = parseQuestionBank(md, courseName);
+    let mustCount = 0;
+    for (let i = 0; i < questions.length; i++) {
+      if (questions[i].priority === "must") mustCount++;
+    }
+    this.questionCache.set(path, { mtime, size, questions, mustCount });
+    return questions;
   }
 
   async getQuestionsForCourse(courseName, path) {
     const f = this.app.vault.getAbstractFileByPath(path);
     if (!f) return [];
-    const mtime = f.stat ? f.stat.mtime : 0;
-    const cached = this.questionCache.get(path);
-    if (cached && cached.mtime === mtime) return cached.questions;
-    const md = await this.app.vault.cachedRead(f);
-    const questions = parseQuestionBank(md, courseName);
-    this.questionCache.set(path, { mtime, questions });
-    return questions;
+    return this._getQuestionsForCourseFile(courseName, f);
   }
 
   async getMockMeta(path) {
     const f = this.app.vault.getAbstractFileByPath(path);
     if (!f) return { durationMinutes: 120, fullScore: 100, sections: [] };
     const mtime = f.stat ? f.stat.mtime : 0;
+    const size = f.stat && f.stat.size != null ? f.stat.size : null;
     const cached = this.mockCache.get(path);
-    if (cached && cached.mtime === mtime) return cached.meta;
+    if (cached && cached.mtime === mtime && (size === null || cached.size === size)) {
+      return cached.meta;
+    }
     const md = await this.app.vault.cachedRead(f);
     const meta = parseMockExamMeta(md);
-    this.mockCache.set(path, { mtime, meta });
+    this.mockCache.set(path, { mtime, size, meta });
     return meta;
   }
 
@@ -781,8 +988,8 @@ export class StudyHubStore {
       return mergedProgress;
     });
     if (!res.ok) return false;
-    this.state.studyProgress = mergedProgress;
-    await this._loadCourses();
+    this._setStudyProgress(mergedProgress);
+    this._recomputeCourseQuestionStats();
     if (!silent) {
       this.emit();
     }
@@ -806,7 +1013,7 @@ export class StudyHubStore {
       return mergedProgress;
     });
     if (!res.ok) return false;
-    this.state.studyProgress = mergedProgress;
+    this._setStudyProgress(mergedProgress);
     this.emit();
     return true;
   }
@@ -842,8 +1049,8 @@ export class StudyHubStore {
       return false;
     }
 
-    await this._loadHomeworks();
-    await this._loadCourses();
+    this._applyHomeworkContent(res.content);
+    this._recomputeCourseHomeworkCounts();
     this.emit();
 
     const newRawLine = res.newLine;
@@ -873,7 +1080,9 @@ export class StudyHubStore {
         if (!undoRes?.blocked) this._notify("文件已被外部修改，取消撤销");
         return false;
       }
-      await this.refresh();
+      this._applyHomeworkContent(undoRes.content);
+      this._recomputeCourseHomeworkCounts();
+      this.emit();
       return true;
     });
     return true;
@@ -897,8 +1106,8 @@ export class StudyHubStore {
     });
 
     if (!res?.movedCount) return 0;
-    await this._loadHomeworks();
-    await this._loadCourses();
+    this._applyHomeworkContent(res.content);
+    this._recomputeCourseHomeworkCounts();
     this.emit();
 
     const movedItems = res.moved || [];
@@ -920,7 +1129,9 @@ export class StudyHubStore {
         if (!undoRes?.blocked) this._notify("文件已被外部修改，取消撤销");
         return false;
       }
-      await this.refresh();
+      this._applyHomeworkContent(undoRes.content);
+      this._recomputeCourseHomeworkCounts();
+      this.emit();
       return true;
     });
     return res.movedCount;
@@ -948,8 +1159,8 @@ export class StudyHubStore {
       }
       return false;
     }
-    await this._loadHomeworks();
-    await this._loadCourses();
+    this._applyHomeworkContent(res.content);
+    this._recomputeCourseHomeworkCounts();
     this.emit();
     return true;
   }
@@ -980,7 +1191,7 @@ export class StudyHubStore {
       }
       return false;
     }
-    await this._loadHomeworks();
+    this._applyHomeworkContent(res.content);
     this.emit();
     return true;
   }
@@ -1265,6 +1476,12 @@ export class StudyHubStore {
       clearTimeout(this._pendingRefreshTimer);
       this._pendingRefreshTimer = null;
     }
+    this.questionCache.clear();
+    this._qStatsCache.clear();
+    this.mockCache.clear();
+    this._verifiedDirs.clear();
+    this._notifiedReadErrors.clear();
+    this._writingPaths.clear();
     this.listeners.clear();
     this.undoListeners.clear();
   }

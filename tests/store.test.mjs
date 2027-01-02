@@ -987,3 +987,304 @@ test("Issue #41: active __plugin_data__ write does not block external vault refr
   await pluginWritePromise;
   assert.equal(store._pendingRefreshTimer, armedTimer, "__plugin_data__ write end must not reset pending vault refresh timer");
 });
+
+test("PR1: single-pass refresh(), O(C+H) pendingHwCount deduplication, cache pruning, size invalidation, and dispose() cleanup", async (t) => {
+  clearNotices();
+  const bankA = "复习/计网/questions/计网_刷题总汇.md";
+  const mockA = "复习/计网/questions/计网_全真模拟卷.md";
+  const bankB = "复习/离散/questions/离散_刷题总汇.md";
+  const mockB = "复习/离散/questions/离散_全真模拟卷.md";
+  const bankC = "复习/高数/questions/高数_刷题总汇.md";
+
+  const makeBank = (label) => [
+    "## 一、名词解释",
+    "",
+    `**1. 🔥 必考** ${label}`,
+    "> [!success]- 点击查看答案",
+    "> 答案。",
+  ].join("\n");
+
+  const mock = createMockObsidianApp(
+    {
+      "作业/00-作业索引.md": [
+        "# 作业索引",
+        "",
+        "## 待完成",
+        "",
+        "- [ ] **计网｜实验一** 📅 2026-12-30",
+        "- [ ] **计算机网络与通信｜实验二** 📅 2026-12-31",
+        "- [ ] **离散｜作业一** 📅 2026-12-30",
+        "",
+        "## 已完成",
+        "",
+      ].join("\n"),
+      "复习/计网/00_课程档案.md": "# 计网",
+      [bankA]: makeBank("A1"),
+      [mockA]: "# 模拟卷\n考试时长 90 分钟，**100 分**\n",
+      "复习/离散/00_课程档案.md": "# 离散",
+      [bankB]: makeBank("B1"),
+      [mockB]: "# 模拟卷\n考试时长 120 分钟，**100 分**\n",
+      "复习/高数/00_课程档案.md": "# 高数",
+      [bankC]: makeBank("C1"),
+    },
+    {
+      "复习/计网/00_课程档案.md": { exam_name: "计算机网络与通信", exam_date: "2020-01-01" },
+      // displayName === courseKey -> must NOT double-count!
+      "复习/离散/00_课程档案.md": { exam_name: "离散", exam_date: "2020-01-01" },
+      "复习/高数/00_课程档案.md": { exam_name: "高等数学", exam_date: "2020-01-01" },
+    }
+  );
+
+  // Track sizes per path and expose stat.size
+  const sizes = new Map();
+  for (const [p, content] of mock.files.entries()) {
+    sizes.set(p, content.length);
+  }
+  const withSize = (f) => (f ? { ...f, stat: { ...f.stat, size: sizes.get(f.path) ?? 0 } } : null);
+  const origGetFile = mock.app.vault.getAbstractFileByPath;
+  const origGetMd = mock.app.vault.getMarkdownFiles;
+  let mdScans = 0;
+  mock.app.vault.getAbstractFileByPath = (p) => withSize(origGetFile(p));
+  mock.app.vault.getMarkdownFiles = () => {
+    mdScans++;
+    return origGetMd().map(withSize);
+  };
+
+  let failBankC = true;
+  const origCachedRead = mock.app.vault.cachedRead;
+  mock.app.vault.cachedRead = async (f) => {
+    if (f.path === bankC && failBankC) throw new Error("EIO");
+    return origCachedRead(f);
+  };
+
+  const store = new StudyHubStore(mock.app);
+  t.after(() => store.dispose());
+
+  await store.refresh();
+  assert.equal(mdScans, 1, "refresh() must call getMarkdownFiles() exactly once");
+
+  const cA = store.state.courses.find(c => c.course === "计网");
+  const cB = store.state.courses.find(c => c.course === "离散");
+  assert.equal(cA.pendingHwCount, 2, "distinct courseKey and displayName sum both counts");
+  assert.equal(cB.pendingHwCount, 1, "equal courseKey and displayName must not double-count");
+  assert.ok(store.state.readFailedPaths[bankC], "active failing bank recorded");
+
+  // Populate mockCache
+  const metaA = await store.getMockMeta(mockA);
+  assert.equal(metaA.durationMinutes, 90);
+  await store.getMockMeta(mockB);
+  assert.equal(store.mockCache.size, 2);
+  assert.equal(store.questionCache.size, 2);
+  assert.equal(store._qStatsCache.size, 2);
+
+  // Size-based cache invalidation when mtime stays identical
+  const updatedBankA = [
+    "## 一、名词解释",
+    "",
+    "**1. 🔥 必考** A1-modified-longer",
+    "> [!success]- 点击查看答案",
+    "> 答案。",
+    "",
+    "**2. ⭐ 高频** A2",
+    "> [!success]- 点击查看答案",
+    "> 答案二。",
+  ].join("\n");
+  mock.files.set(bankA, updatedBankA);
+  sizes.set(bankA, updatedBankA.length);
+  const qsA = await store.getQuestionsForCourse("计网", bankA);
+  assert.equal(qsA.length, 2, "size change with identical mtime must invalidate questionCache");
+  assert.equal(store.questionCache.get(bankA).mustCount, 1);
+
+  const updatedMockA = "# 模拟卷\n考试时长 150 分钟，**120 分**\n";
+  mock.files.set(mockA, updatedMockA);
+  sizes.set(mockA, updatedMockA.length);
+  const metaA2 = await store.getMockMeta(mockA);
+  assert.equal(metaA2.durationMinutes, 150, "size change with identical mtime must invalidate mockCache");
+
+  // Delete course B's question bank & mock exam + course C's failing question bank
+  mock.files.delete(bankB);
+  mock.files.delete(mockB);
+  mock.files.delete(bankC);
+  await store.refresh();
+
+  assert.equal(store.questionCache.has(bankB), false, "deleted question bank must be pruned from questionCache");
+  assert.equal(store._qStatsCache.has(bankB), false, "deleted question bank must be pruned from _qStatsCache");
+  assert.equal(store.mockCache.has(mockB), false, "deleted mock exam must be pruned from mockCache");
+  assert.equal(store.state.readFailedPaths[bankC], undefined, "deleted failing question bank error must be cleared");
+  assert.equal(store.questionCache.has(bankA), true);
+  assert.equal(store.mockCache.has(mockA), true);
+
+  // dispose() clears all caches & internal tracking sets
+  store._verifiedDirs.add("复习");
+  store._notifiedReadErrors.add("dummy");
+  store._writingPaths.set("dummy", { count: 0, lastWriteAt: 0 });
+  store.dispose();
+  assert.equal(store.questionCache.size, 0);
+  assert.equal(store._qStatsCache.size, 0);
+  assert.equal(store.mockCache.size, 0);
+  assert.equal(store._verifiedDirs.size, 0);
+  assert.equal(store._notifiedReadErrors.size, 0);
+  assert.equal(store._writingPaths.size, 0);
+});
+
+test("PR1: incremental markQuestionState & toggleHomework avoid full vault scans and skip redundant _ensureParentDir", async (t) => {
+  const bankPath = "复习/数据结构/questions/数据结构_刷题总汇.md";
+  const bankMd = [
+    "## 一、名词解释",
+    "",
+    "**1. 🔥 必考** 栈",
+    "> [!success]- 点击查看答案",
+    "> 后进先出。",
+    "",
+    "**2. ⭐ 高频** 队列",
+    "> [!success]- 点击查看答案",
+    "> 先进先出。",
+  ].join("\n");
+
+  const mock = createMockObsidianApp(
+    {
+      "作业/00-作业索引.md": [
+        "# 作业索引",
+        "",
+        "## 待完成",
+        "",
+        "- [ ] **数据结构｜实验一** 📅 2026-12-30",
+        "- [x] **数据结构｜已勾选待归档** 📅 2026-12-28",
+        "",
+        "## 已完成",
+        "",
+      ].join("\n"),
+      "复习/数据结构/00_课程档案.md": "# 数据结构",
+      [bankPath]: bankMd,
+      "复习/data/study-progress.json": JSON.stringify({ schema_version: 1, questions: {}, mockRuns: [] }),
+    },
+    {
+      "复习/数据结构/00_课程档案.md": { exam_name: "数据结构", exam_date: "2020-01-01" },
+    }
+  );
+
+  const io = { md: 0, byPath: 0, meta: 0, cachedRead: 0, exists: 0, mkdir: 0 };
+  const origMd = mock.app.vault.getMarkdownFiles;
+  const origByPath = mock.app.vault.getAbstractFileByPath;
+  const origMeta = mock.app.metadataCache.getFileCache;
+  const origCachedRead = mock.app.vault.cachedRead;
+  const origExists = mock.app.vault.adapter.exists;
+  const origMkdir = mock.app.vault.adapter.mkdir;
+  mock.app.vault.getMarkdownFiles = () => { io.md++; return origMd(); };
+  mock.app.vault.getAbstractFileByPath = (p) => { io.byPath++; return origByPath(p); };
+  mock.app.metadataCache.getFileCache = (f) => { io.meta++; return origMeta(f); };
+  mock.app.vault.cachedRead = async (f) => { io.cachedRead++; return origCachedRead(f); };
+  mock.app.vault.adapter.exists = async (p) => { io.exists++; return origExists(p); };
+  mock.app.vault.adapter.mkdir = async (p) => { io.mkdir++; return origMkdir(p); };
+
+  const store = new StudyHubStore(mock.app);
+  t.after(() => store.dispose());
+  await store.refresh();
+
+  const qs = await store.getQuestionsForCourse("数据结构", bankPath);
+  assert.equal(qs.length, 2);
+
+  // Inject an external update to qs[1] before marking qs[0]
+  const diskSp = JSON.parse(mock.files.get("复习/data/study-progress.json"));
+  diskSp.questions[qs[1].id] = { state: "wrong", attempts: 1, updated_at: "2027-01-01T00:00:00+08:00" };
+  mock.files.set("复习/data/study-progress.json", JSON.stringify(diskSp));
+
+  Object.assign(io, { md: 0, byPath: 0, meta: 0, cachedRead: 0, exists: 0, mkdir: 0 });
+  const okMark = await store.markQuestionState(qs[0].id, "mastered");
+  assert.equal(okMark, true);
+  assert.equal(io.md, 0, "markQuestionState must not call getMarkdownFiles");
+  assert.equal(io.byPath, 0, "markQuestionState must not call getAbstractFileByPath");
+  assert.equal(io.meta, 0, "markQuestionState must not call getFileCache");
+  assert.equal(io.exists, 1, "existing JSON file write must skip _ensureParentDir exists() checks");
+  assert.equal(io.mkdir, 0);
+
+  const courseAfterMark = store.state.courses[0];
+  assert.deepEqual(courseAfterMark.qStats, { total: 2, must: 1, mastered: 1, fuzzy: 0, wrong: 1 });
+
+  // Also test _writeJson retry if directory vanished between _readJson and write
+  let failWriteOnce = true;
+  const origWrite = mock.app.vault.adapter.write;
+  mock.app.vault.adapter.write = async (p, content) => {
+    if (failWriteOnce) {
+      failWriteOnce = false;
+      throw new Error("ENOENT: parent dir missing");
+    }
+    return origWrite(p, content);
+  };
+  Object.assign(io, { exists: 0, mkdir: 0 });
+  const okRetry = await store.markQuestionState(qs[0].id, "fuzzy");
+  assert.equal(okRetry, true);
+  assert.equal(io.exists, 3, "retry after write error must verify parent dirs once");
+  assert.equal(store.state.courses[0].qStats.fuzzy, 1);
+
+  // Incremental toggleHomework + Undo + tidyCompletedHomeworks + Undo + addHomework
+  Object.assign(io, { md: 0, byPath: 0, meta: 0, cachedRead: 0 });
+  const hw1 = store.state.homeworks.todo.find(h => !h.completed);
+  assert.equal(courseAfterMark.pendingHwCount, 1);
+  assert.equal(courseAfterMark.canArchive, false);
+
+  await store.toggleHomework(hw1, true);
+  assert.equal(io.md, 0, "toggleHomework must not scan vault");
+  assert.equal(io.meta, 0, "toggleHomework must not read metadataCache");
+  assert.equal(io.cachedRead, 0, "toggleHomework must update from modified content instead of cachedRead");
+  assert.equal(store.state.courses[0].pendingHwCount, 0);
+  assert.equal(store.state.courses[0].canArchive, true);
+
+  await store.triggerUndo();
+  assert.equal(io.md, 0, "toggleHomework undo must not trigger full refresh");
+  assert.equal(io.meta, 0);
+  assert.equal(io.cachedRead, 0);
+  assert.equal(store.state.courses[0].pendingHwCount, 1);
+  assert.equal(store.state.courses[0].canArchive, false);
+
+  const moved = await store.tidyCompletedHomeworks();
+  assert.equal(moved, 1);
+  assert.equal(io.md, 0);
+  assert.equal(io.cachedRead, 0);
+
+  await store.triggerUndo();
+  assert.equal(io.md, 0, "tidyCompletedHomeworks undo must not trigger full refresh");
+  assert.equal(io.cachedRead, 0);
+
+  await store.addHomework({ course: "数据结构", title: "新增实验", due: "2027-01-05" });
+  assert.equal(io.md, 0);
+  assert.equal(io.cachedRead, 0);
+  assert.equal(store.state.courses[0].pendingHwCount, 2);
+});
+
+test("PR1: _computeCourses reads question banks concurrently with bounded pool", async (t) => {
+  const bankMd = "## 一、名词解释\n\n**1.** 题\n> [!success]- 答案\n> 答\n";
+  const initialFiles = { "作业/00-作业索引.md": VALID_HW_INDEX };
+  for (let i = 1; i <= 16; i++) {
+    const name = `课${String(i).padStart(2, "0")}`;
+    initialFiles[`复习/${name}/00_课程档案.md`] = `# ${name}`;
+    initialFiles[`复习/${name}/questions/${name}_刷题总汇.md`] = bankMd;
+  }
+  const mock = createMockObsidianApp(initialFiles);
+  let active = 0;
+  let maxActive = 0;
+  let bankByPathCalls = 0;
+  const origByPath = mock.app.vault.getAbstractFileByPath;
+  mock.app.vault.getAbstractFileByPath = (p) => {
+    if (p.includes("刷题总汇")) bankByPathCalls++;
+    return origByPath(p);
+  };
+  const origCachedRead = mock.app.vault.cachedRead;
+  mock.app.vault.cachedRead = async (f) => {
+    if (f.path.includes("刷题总汇")) {
+      active++;
+      maxActive = Math.max(maxActive, active);
+      await new Promise(r => setTimeout(r, 12));
+      active--;
+    }
+    return origCachedRead(f);
+  };
+
+  const store = new StudyHubStore(mock.app);
+  t.after(() => store.dispose());
+  await store.refresh();
+
+  assert.equal(bankByPathCalls, 0, "_computeCourses must pass TFile directly without getAbstractFileByPath");
+  assert.ok(maxActive > 1 && maxActive <= 8, `expected concurrency in (1, 8], got ${maxActive}`);
+  assert.equal(store.state.courses.length, 16);
+});
