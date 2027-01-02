@@ -987,3 +987,152 @@ test("Issue #41: active __plugin_data__ write does not block external vault refr
   await pluginWritePromise;
   assert.equal(store._pendingRefreshTimer, armedTimer, "__plugin_data__ write end must not reset pending vault refresh timer");
 });
+
+test("no-op refresh() skips emit and reuses state snapshots, while each relevant source edit re-emits once", async (t) => {
+  const coursePath = "复习/课程甲/00_课程档案.md";
+  const reportPath = "日报/2027-01-02_每日简报.md";
+  const progressPath = "复习/data/study-progress.json";
+  const oppsPath = "日报/data/opportunities.json";
+  const kaoyanPath = "考研/data/kaoyan-state.json";
+
+  const mock = createMockObsidianApp(
+    {
+      "作业/00-作业索引.md": VALID_HW_INDEX,
+      [coursePath]: "# 课程甲档案",
+      [progressPath]: JSON.stringify({
+        schema_version: 1,
+        questions: { q1: { state: "mastered", attempts: 1 } },
+        mockRuns: [],
+      }),
+      [oppsPath]: JSON.stringify({
+        opportunities: [{ id: "opp-1", name: "机会一", status: "inbox" }],
+      }),
+      [reportPath]: "---\nqualified_items: 3\nconditional_items: 1\nrun_mode: production\n---\n# 简报",
+      [kaoyanPath]: JSON.stringify({
+        current_week: {
+          week_id: "W14",
+          week_num: 14,
+          checklist: [{ id: "t-1", subject: "数学", text: "完成章节", done: false }],
+        },
+        syllabus: [],
+      }),
+    },
+    {
+      [coursePath]: { course: "课程甲", exam_name: "课程甲", exam_date: "2027-06-01" },
+      [reportPath]: { qualified_items: 3, conditional_items: 1, run_mode: "production" },
+    }
+  );
+
+  const store = new StudyHubStore(mock.app);
+  t.after(() => store.dispose());
+
+  let emits = 0;
+  store.subscribe(() => { emits++; });
+
+  await store.refresh();
+  assert.equal(emits, 1, "first refresh publishes the initial load");
+  assert.equal(store.state.loaded, true);
+  const firstState = {
+    homeworks: store.state.homeworks,
+    studyProgress: store.state.studyProgress,
+    opportunities: store.state.opportunities,
+    preferences: store.state.preferences,
+    kaoyanState: store.state.kaoyanState,
+    courses: store.state.courses,
+    reports: store.state.reports,
+    archivedReports: store.state.archivedReports,
+  };
+
+  await store.refresh();
+  assert.equal(emits, 1, "refresh with no source changes must not re-emit");
+  for (const [key, value] of Object.entries(firstState)) {
+    assert.equal(store.state[key], value, `${key} snapshot must be reused when unchanged`);
+  }
+
+  // Course archive frontmatter edit changes the derived course list.
+  mock.frontmatters.set(coursePath, { course: "课程甲", exam_name: "课程甲·改名", exam_date: "2027-06-01" });
+  await store.refresh();
+  assert.equal(emits, 2, "course frontmatter change must emit");
+  assert.equal(store.state.courses[0].displayName, "课程甲·改名");
+  await store.refresh();
+  assert.equal(emits, 2, "reflect of unchanged course state must not re-emit");
+
+  // Report frontmatter edit changes the report list.
+  mock.frontmatters.set(reportPath, { qualified_items: 4, conditional_items: 2, run_mode: "trial" });
+  await store.refresh();
+  assert.equal(emits, 3, "report frontmatter change must emit");
+  assert.equal(store.state.reports[0].qualified, 4);
+  assert.equal(store.state.reports[0].runMode, "trial");
+
+  // Homework index content edit.
+  mock.files.set(
+    "作业/00-作业索引.md",
+    VALID_HW_INDEX.replace(
+      "## 已完成",
+      "- [ ] **数据结构｜新增任务** 📅 2027-01-05\n\n## 已完成"
+    )
+  );
+  await store.refresh();
+  assert.equal(emits, 4, "homework content change must emit");
+  assert.equal(store.state.homeworks.todo.length, 3);
+
+  // Study progress JSON edit.
+  mock.files.set(progressPath, JSON.stringify({
+    schema_version: 1,
+    questions: { q1: { state: "wrong", attempts: 2 } },
+    mockRuns: [],
+  }));
+  await store.refresh();
+  assert.equal(emits, 5, "study-progress JSON change must emit");
+  assert.equal(store.state.studyProgress.questions.q1.state, "wrong");
+
+  // Opportunities JSON edit.
+  mock.files.set(oppsPath, JSON.stringify({
+    opportunities: [
+      { id: "opp-1", name: "机会一", status: "inbox" },
+      { id: "opp-2", name: "机会二", status: "active" },
+    ],
+  }));
+  await store.refresh();
+  assert.equal(emits, 6, "opportunities JSON change must emit");
+  assert.equal(store.state.opportunities.length, 2);
+
+  // Kaoyan state JSON edit.
+  mock.files.set(kaoyanPath, JSON.stringify({
+    current_week: {
+      week_id: "W15",
+      week_num: 15,
+      checklist: [{ id: "t-1", subject: "数学", text: "完成章节", done: true }],
+    },
+    syllabus: [],
+  }));
+  await store.refresh();
+  assert.equal(emits, 7, "kaoyan-state JSON change must emit");
+  assert.equal(store.state.kaoyanState.current_week.week_id, "W15");
+  assert.equal(store.state.kaoyanState.current_week.checklist[0].done, true);
+
+  await store.refresh();
+  assert.equal(emits, 7, "refresh after all updates must settle back to no-op");
+});
+
+test("refresh() settles to a no-op when optional vault files are absent", async (t) => {
+  const mock = createMockObsidianApp({ "复习/空课/00_课程档案.md": "# 档案" });
+  const store = new StudyHubStore(mock.app);
+  t.after(() => store.dispose());
+
+  let emits = 0;
+  store.subscribe(() => { emits++; });
+
+  await store.refresh();
+  assert.equal(emits, 1);
+  assert.equal(store.state.hwLoadError, true);
+  const missingSnapshot = store.state.homeworks;
+  const emptyProgress = store.state.studyProgress;
+  const emptyOpps = store.state.opportunities;
+
+  await store.refresh();
+  assert.equal(emits, 1, "missing-file refresh must not re-emit once state has settled");
+  assert.equal(store.state.homeworks, missingSnapshot);
+  assert.equal(store.state.studyProgress, emptyProgress);
+  assert.equal(store.state.opportunities, emptyOpps);
+});
