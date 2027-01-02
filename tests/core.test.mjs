@@ -16,6 +16,8 @@ import {
   parseQuestionBank,
   parseMockExamMeta,
   parseHomeworkIndex,
+  detectEolAndBom,
+  splitCleanLines,
   toggleHomeworkInMd,
   tidyCompletedInMd,
   addHomeworkToMd,
@@ -975,4 +977,38 @@ test("parseHomeworkIndex parses unbolded Tasks lines with course, Markdown links
   assert.equal(parsedToggled.done[0].due, "2027-01-10");
   assert.equal(parsedToggled.done[0].doneDate, "2027-01-08");
   assert.equal(parsedToggled.done[0].note, "待手写提交");
+});
+
+test("parseHomeworkIndex keeps original-line date extraction and sequential 📅/✅ stripping on malformed date runs", () => {
+  const md = [
+    "# 作业索引",
+    "",
+    "## 待完成",
+    "",
+    // ✅ 在原文中紧跟 📅，不是完成日期；📅 剥离后 ✅ 与残留的 2027-01-155 相邻，✅ 轮再剥离一次
+    "- [x] **课程｜作业**（简注） ✅ 📅 2027-03-04 2027-01-155",
+    "- [ ] **课程｜作业 2**（定装，含手绘，SVG） 📅 2027-01-15 📅 2027-02-01 ✅ 2026-12-31",
+    "- [ ] 课程｜作业 3（考前交）　📅　2027-01-15",
+  ].join("\n");
+
+  const { todo } = parseHomeworkIndex(md);
+  assert.equal(todo.length, 3);
+  assert.equal(todo[0].due, "2027-03-04");
+  assert.equal(todo[0].doneDate, null, "✅ followed by 📅 in the original line is not a done date");
+  assert.equal(todo[0].note, "（简注）5");
+  assert.equal(todo[1].due, "2027-01-15");
+  assert.equal(todo[1].doneDate, "2026-12-31");
+  assert.equal(todo[1].note, "定装，含手绘，SVG");
+  assert.deepEqual(todo[1].badges.map(b => b.label), ["含手绘", "定装", "含SVG"]);
+  assert.equal(todo[2].due, "2027-01-15");
+  assert.deepEqual(todo[2].badges.map(b => b.label), ["考前交"]);
+});
+
+test("detectEolAndBom and splitCleanLines report line endings and normalize CRLF/BOM", () => {
+  assert.deepEqual(detectEolAndBom("a\nb"), { bom: false, eol: "\n" });
+  assert.deepEqual(detectEolAndBom("a\r\nb"), { bom: false, eol: "\r\n" });
+  assert.deepEqual(detectEolAndBom("a\r\nb\nc"), { bom: false, eol: "\n" });
+  assert.deepEqual(detectEolAndBom("\uFEFFa\r\nb"), { bom: true, eol: "\r\n" });
+  assert.deepEqual(splitCleanLines("\uFEFFa\r\nb\nc").lines, ["a", "b", "c"]);
+  assert.deepEqual(splitCleanLines("a\r\nb").meta, { bom: false, eol: "\r\n" });
 });
