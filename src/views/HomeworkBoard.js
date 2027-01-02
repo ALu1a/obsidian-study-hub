@@ -27,7 +27,7 @@ function appendRichNote(containerEl, noteText) {
     if (m.index > lastIndex) {
       containerEl.appendChild(document.createTextNode(text.slice(lastIndex, m.index)));
     }
-    if (m[1] !== undefined && m[2] !== undefined) {
+    if (m[1] !== undefined) {
       const label = m[1];
       const href = m[2].trim();
       if (isSafeExternalUrl(href)) {

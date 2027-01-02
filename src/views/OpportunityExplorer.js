@@ -51,8 +51,6 @@ export function renderOpportunityExplorer(container, store, uiState, callbacks) 
   const opps = state.opportunities || [];
   const usedHours = store.getActiveWeeklyHours();
   const capHours = Number(state.preferences?.weekly_hours_cap || 6);
-  const overHours = round1(usedHours - capHours);
-  const remainHours = Math.max(0, round1(capHours - usedHours));
 
   if (!uiState.expStatus) uiState.expStatus = "inbox";
   if (!uiState.expDir) uiState.expDir = "全部方向";
@@ -211,7 +209,7 @@ function renderOppCard(opp, today, store, uiState, rerenderList, budgetCtx, call
   const user = opp.user || {};
   const wh = formatOppWeeklyHours(opp, { fallback: "待核" });
   const cost = typeof opp.max_cny === "number" ? `≤${opp.max_cny}元` : "费用待核";
-  const unretiredExpired = (opp.status === "inbox" || opp.status === "saved") && isOppDeadlineExpired(opp, today);
+  const unretiredExpired = isOppDeadlineExpired(opp, today);
 
   const usedHours = Number(budgetCtx.usedHours);
   const capHours = Number(budgetCtx.capHours);

@@ -7,7 +7,6 @@ import {
   buildKaoyanContextText,
   setKaoyanPaperMarksInState,
   KAOYAN_WEEK_MODES,
-  KAOYAN_POINT_STATUSES,
 } from "../core.js";
 import { el, on, setKey, escapeHtml, alertSvg } from "./shared.js";
 
@@ -67,7 +66,7 @@ async function copyTextSafe(text, store, okMsg = "已复制本周考研上下文
 
 function openWeeklyDoc(store, path, label) {
   if (!path) return;
-  if (typeof store.hasFile === "function" && !store.hasFile(path)) {
+  if (!store.hasFile(path)) {
     store._notify(`${label}尚未生成（${path}）`, 4000);
     return;
   }
@@ -139,18 +138,8 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
     const { input, saveBtn } = getLiveMarksControls(ev);
     if (!input || !saveBtn) return;
     const isDirty = String(input.value || "").trim() !== basePaperMarks;
-    if (typeof saveMarksBtn?.classList?.toggle === "function" && typeof saveBtn.classList?.toggle === "function") {
-      saveBtn.classList.toggle("sh-btn-primary", isDirty);
-      saveBtn.classList.toggle("sh-btn-ghost", !isDirty);
-    } else if (saveBtn.classList) {
-      if (isDirty) {
-        saveBtn.classList.add?.("sh-btn-primary");
-        saveBtn.classList.remove?.("sh-btn-ghost");
-      } else {
-        saveBtn.classList.add?.("sh-btn-ghost");
-        saveBtn.classList.remove?.("sh-btn-primary");
-      }
-    }
+    saveBtn.classList.toggle("sh-btn-primary", isDirty);
+    saveBtn.classList.toggle("sh-btn-ghost", !isDirty);
   };
 
   const saveMarks = async (ev) => {
@@ -307,13 +296,11 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
         const prevPct = cw.checklistPct;
         const prevCountText = `${cw.checklistDone} / ${cw.checklistTotal}（${cw.checklistPct}%）`;
         liveRow.classList?.toggle("is-done", nextDone);
-        if (cw.checklistTotal > 0) {
-          const delta = nextDone === Boolean(item.done) ? 0 : (nextDone ? 1 : -1);
-          const optDone = Math.max(0, Math.min(cw.checklistTotal, cw.checklistDone + delta));
-          const optPct = Math.round((optDone / cw.checklistTotal) * 100);
-          if (liveBar) liveBar.style.width = `${optPct}%`;
-          if (livePctEl) livePctEl.textContent = `${optDone} / ${cw.checklistTotal}（${optPct}%）`;
-        }
+        const delta = nextDone === Boolean(item.done) ? 0 : (nextDone ? 1 : -1);
+        const optDone = Math.max(0, Math.min(cw.checklistTotal, cw.checklistDone + delta));
+        const optPct = Math.round((optDone / cw.checklistTotal) * 100);
+        if (liveBar) liveBar.style.width = `${optPct}%`;
+        if (livePctEl) livePctEl.textContent = `${optDone} / ${cw.checklistTotal}（${optPct}%）`;
         let ok = false;
         try {
           ok = await store.toggleKaoyanChecklistItem(item.id, nextDone);
@@ -501,7 +488,7 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
       const pointRowsHtml = [];
       for (const pt of visiblePoints) {
         pointsById.set(pt.id, pt);
-        const meta = pt.statusMeta || KAOYAN_POINT_STATUSES.untested;
+        const meta = pt.statusMeta;
         const isPtOpen = uiState.kyActivePointId === pt.id;
         const rightMetaParts = [];
         if (pt.leitner_box > 0) rightMetaParts.push(`Box ${pt.leitner_box}`);
@@ -551,7 +538,7 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
         } else if (action === "open-exam") {
           openWeeklyDoc(store, cw.exam_path, `${cw.week_id} 周测卷`);
         } else if (action === "copy-summary" && pt) {
-          const meta = pt.statusMeta || KAOYAN_POINT_STATUSES.untested;
+          const meta = pt.statusMeta;
           const snippet = `[${meta.label}] ${ch.subject}·${pt.name}${pt.paper_ref ? ` (${pt.paper_ref})` : ""}${pt.last_error ? ` — ${pt.last_error}` : ""}`;
           copyTextSafe(snippet, store, "已复制考点摘要");
         }
@@ -581,7 +568,7 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
   } else {
     // 实体 WIP <= 2 双槽位
     const slotsWrap = el("div", "sh-wip-slots");
-    const slotCount = Math.max(rq.wipLimit, rq.wipPriority.length);
+    const slotCount = rq.wipLimit;
     for (let i = 0; i < slotCount; i++) {
       const pt = rq.wipPriority[i] || null;
       const slotEl = el("div", `sh-wip-slot ${pt ? "is-filled" : "is-empty"}`);

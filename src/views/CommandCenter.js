@@ -47,13 +47,6 @@ function openCalendarEvent(ev, store, callbacks) {
   }
 }
 
-function getCalWidth(uiState) {
-  const sw = Number(uiState?.shellWidth || 0);
-  if (sw > 0) return sw;
-  if (typeof window !== "undefined" && Number.isFinite(window.innerWidth)) return window.innerWidth;
-  return 1024;
-}
-
 function mapEventDotTone(kind) {
   if (kind === "exam-closed") return "cinnabar";
   if (kind === "exam-open") return "indigo";
@@ -65,16 +58,14 @@ function mapEventDotTone(kind) {
 export function renderCommandCenter(container, store, uiState, callbacks) {
   const { state } = store;
   const today = state.today;
-  const shellW = getCalWidth(uiState);
-  const canFullMonth = shellW >= 760 && !isNarrow(uiState);
+  const canFullMonth = !isNarrow(uiState);
   const kaoyanSummary = computeKaoyanSummary(state.kaoyanState, today);
   const isKaoyanPrimary = Boolean(kaoyanSummary);
 
   if (uiState.calMode == null) uiState.calMode = "all"; // "all" | "academic" | "kaoyan" | "active-opp"
   if (!isKaoyanPrimary && uiState.calMode === "kaoyan") uiState.calMode = "all";
-  // 默认紧凑态（左 4 周点阵微历 + 右 14 天议程流）；仅当用户切至全月且容器 >=760px 才渲染 7 列全月网格
+  // 默认紧凑态（左 4 周点阵微历 + 右 14 天议程流）；仅当用户切至全月且容器宽度 >768px 且非窄屏才渲染 7 列全月网格
   if (uiState.calLayout == null) uiState.calLayout = "compact";
-  if (uiState.calLayout === "agenda") uiState.calLayout = "compact";
   if (uiState.calWeekOffset == null) uiState.calWeekOffset = 0;
 
   const root = setKey(el("div", "sh-view sh-cc"), "view-cc");

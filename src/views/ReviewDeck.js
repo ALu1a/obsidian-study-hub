@@ -185,9 +185,7 @@ function renderCourseCard(c, today, store, uiState, callbacks) {
     const mwCount = getCourseDeckCount(store, c, "must-or-wrong");
     const launchFilter = mwCount > 0 ? "must-or-wrong" : "all";
     const launchCount = mwCount > 0 ? mwCount : qs.total;
-    const launchLabel = launchFilter === "must-or-wrong"
-      ? `开始刷题（${launchCount}）`
-      : `开始刷题（${launchCount}）`;
+    const launchLabel = `开始刷题（${launchCount}）`;
 
     const qBtn = el("button", "sh-btn sh-btn-primary sh-btn-sm", `${ICONS.play(13)}<span>${launchLabel}</span>`);
     qBtn.type = "button";
@@ -582,13 +580,13 @@ function renderQuizRunner(root, store, uiState, callbacks, obsidianApi) {
   }
 
   prevBtn.addEventListener("click", () => {
-    if (qz.ratingPending || !deck.length) return;
+    if (qz.ratingPending) return;
     qz.index = (qz.index - 1 + deck.length) % deck.length;
     qz.revealed = false;
     callbacks.rerender();
   });
   nextBtn.addEventListener("click", () => {
-    if (qz.ratingPending || !deck.length) return;
+    if (qz.ratingPending) return;
     qz.index = (qz.index + 1) % deck.length;
     qz.revealed = false;
     callbacks.rerender();
