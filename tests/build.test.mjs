@@ -37,16 +37,19 @@ test("keeps division and regex apart after closing parens and postfix increments
   const source = [
     "function f(a, b) {",
     "  let i = 1;",
+    "  let j = 3;",
     "  const q = (a + b) / 2; // drop trailing",
     "  const r = i++ / 2; // drop postfix",
-    "  return [q, r];",
+    "  const s = j-- / 2; // drop decrement",
+    "  return [q, r, s];",
     "}",
   ].join("\n");
 
   const min = compactModuleSource(source);
   assert.ok(!min.includes("drop trailing"));
   assert.ok(!min.includes("drop postfix"));
-  assert.deepEqual(evalModule(min, "return f(4, 2);"), [3, 0.5]);
+  assert.ok(!min.includes("drop decrement"));
+  assert.deepEqual(evalModule(min, "return f(4, 2);"), [3, 0.5, 1.5]);
 });
 
 test("keeps a regex after a control-statement paren intact", () => {
@@ -55,13 +58,16 @@ test("keeps a regex after a control-statement paren intact", () => {
   const half = (1 + 2) / 3;
   if (flag) /\//.test(y) && (n += 1);
   if (flag) /[//]/.test(y) && (n += 2);
+  if
+  /* suspended */
+  ((flag) && (1)) /\//.test(y) && (n += 8);
   for (let i = 0; i < 1; i++) /\//.test(y) && (n += 4);
   return [n, half];
 }
 `;
   const min = compactModuleSource(source);
   const f = evalModule(min, "return f;");
-  assert.deepEqual(f(true, "/"), [7, 1]);
+  assert.deepEqual(f(true, "/"), [15, 1]);
   assert.deepEqual(f(true, "x"), [0, 1]);
   assert.deepEqual(f(false, "/"), [4, 1]);
 });

@@ -170,18 +170,17 @@ export function compactModuleSource(src) {
         }
         continue;
       }
+      const controlPending = pendingControl;
+      pendingControl = false;
       if (c === "'" || c === '"') {
         scanString(c);
-        pendingControl = false;
         continue;
       }
       if (c === "`") {
         scanTemplate();
-        pendingControl = false;
         continue;
       }
       if (c === "/") {
-        pendingControl = false;
         if (prev === "value") {
           emit("/");
           i++;
@@ -196,11 +195,7 @@ export function compactModuleSource(src) {
         while (i < n && isIdPart(src[i])) i++;
         const word = src.slice(start, i);
         emit(word);
-        if (CONTROL_KEYWORDS.has(word)) {
-          pendingControl = true;
-        } else if (!(word === "await" && pendingControl)) {
-          pendingControl = false;
-        }
+        pendingControl = CONTROL_KEYWORDS.has(word) || (word === "await" && controlPending);
         prev = REGEX_AFTER_KEYWORD.has(word) ? "op" : "value";
         continue;
       }
@@ -208,13 +203,11 @@ export function compactModuleSource(src) {
         const start = i;
         while (i < n && (isIdPart(src[i]) || src[i] === ".")) i++;
         emit(src.slice(start, i));
-        pendingControl = false;
         prev = "value";
         continue;
       }
       if (c === "(") {
-        parenStack.push(pendingControl);
-        pendingControl = false;
+        parenStack.push(controlPending);
         emit(c);
         i++;
         prev = "op";
@@ -222,7 +215,6 @@ export function compactModuleSource(src) {
       }
       if (c === ")") {
         const wasControl = parenStack.pop() === true;
-        pendingControl = false;
         emit(c);
         i++;
         prev = wasControl ? "control" : "value";
@@ -230,7 +222,6 @@ export function compactModuleSource(src) {
       }
       if (c === "{") {
         braceDepth++;
-        pendingControl = false;
         emit(c);
         i++;
         prev = "op";
@@ -239,26 +230,22 @@ export function compactModuleSource(src) {
       if (c === "}") {
         if (untilBrace && braceDepth === 0) return;
         if (braceDepth > 0) braceDepth--;
-        pendingControl = false;
         emit(c);
         i++;
         prev = "op";
         continue;
       }
       if ((c === "+" || c === "-") && src[i + 1] === c && prev === "value") {
-        pendingControl = false;
         emit(c + c);
         i += 2;
         continue;
       }
       if (c === "]") {
-        pendingControl = false;
         emit(c);
         i++;
         prev = "value";
         continue;
       }
-      pendingControl = false;
       emit(c);
       i++;
       prev = "op";
