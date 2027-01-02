@@ -551,9 +551,9 @@ export class StudyHubStore {
     };
     const [hwRes, spRes, oppRes, kyRes] = await Promise.all([
       this._loadHomeworks(false),
-      this._loadStudyProgress(false),
-      this._loadOpportunityData(false),
-      this._loadKaoyanData(false),
+      this._loadStudyProgress(),
+      this._loadOpportunityData(),
+      this._loadKaoyanData(),
     ]);
     if (gen !== this._refreshGen || writeSeq !== this._vaultWriteSeq) return false;
 
@@ -606,7 +606,7 @@ export class StudyHubStore {
     return true;
   }
 
-  async _loadKaoyanData(commit = true) {
+  async _loadKaoyanData() {
     const res = await this._readJson(PATHS.kaoyanStateFile);
     const cleared = [];
     const errors = [];
@@ -621,10 +621,6 @@ export class StudyHubStore {
       errors.push({ path: PATHS.kaoyanStateFile, error: res.error });
     }
 
-    if (commit) {
-      this._applyReadErrorChanges({ cleared, errors });
-      this.state.kaoyanState = kaoyanState;
-    }
     return { kaoyanState, cleared, errors };
   }
 
@@ -671,7 +667,7 @@ export class StudyHubStore {
     }
   }
 
-  async _loadStudyProgress(commit = true) {
+  async _loadStudyProgress() {
     const res = await this._readJson(PATHS.studyProgressFile);
     if (res.status === "ok" || res.status === "missing") {
       const data = this._stableValue("studyProgress", res.status === "ok" ? res.raw : null, () =>
@@ -679,21 +675,14 @@ export class StudyHubStore {
       );
       const cleared = [PATHS.studyProgressFile];
       const errors = [];
-      if (commit) {
-        this._clearReadError(PATHS.studyProgressFile);
-        this.state.studyProgress = data;
-      }
       return { studyProgress: data, cleared, errors };
     }
     const cleared = [];
     const errors = [{ path: PATHS.studyProgressFile, error: res.error }];
-    if (commit) {
-      this._recordReadError(PATHS.studyProgressFile, res.error);
-    }
     return { studyProgress: this.state.studyProgress, cleared, errors };
   }
 
-  async _loadOpportunityData(commit = true) {
+  async _loadOpportunityData() {
     const [oppRes, prefRes, snapRes, insRes] = await Promise.all([
       this._readJson(PATHS.oppFile),
       this._readJson(PATHS.prefFile),
@@ -731,13 +720,6 @@ export class StudyHubStore {
       d => d, () => null
     );
 
-    if (commit) {
-      this._applyReadErrorChanges({ cleared, errors });
-      this.state.opportunities = opportunities;
-      this.state.preferences = preferences;
-      this.state.profileSnapshot = profileSnapshot;
-      this.state.insights = insights;
-    }
     return { opportunities, preferences, profileSnapshot, insights, cleared, errors };
   }
 
@@ -947,32 +929,43 @@ export class StudyHubStore {
 
   // ---- Homework Mutations (SSOT: 作业/00-作业索引.md) ----
 
-  async toggleHomework(item, markDone) {
-    this.clearUndo();
-    const doneDate = todayYMD();
-    const res = await this._enqueueWrite(PATHS.hwIndex, async () => {
+  _hwWrite(transform, { blocked, missing, hasChange = r => r.changed }) {
+    return this._enqueueWrite(PATHS.hwIndex, async () => {
       if (this.state.readFailedPaths[PATHS.hwIndex]) {
         this._notify(`读取损坏或受阻，已禁止写入：${PATHS.hwIndex}`, 6000);
-        return { changed: false, blocked: true };
+        return blocked;
       }
       const f = this.app.vault.getAbstractFileByPath(PATHS.hwIndex);
-      if (!f) return { changed: false, error: "未找到作业索引文件" };
-      const currentMd = await this.app.vault.read(f);
-      const parsed = toggleHomeworkInMd(
-        currentMd,
-        { lineIndex: item.lineIndex, rawLine: item.rawLine },
-        markDone,
-        doneDate
-      );
-      if (!parsed.changed) return parsed;
+      if (!f) return missing;
+      const md = await this.app.vault.read(f);
+      const parsed = transform(md);
+      if (!hasChange(parsed)) return parsed;
       await this.app.vault.modify(f, parsed.content);
       return parsed;
     });
+  }
+
+  _notifyHwError(res) {
+    if (res?.error && !res?.blocked) {
+      this._notify(res.error === "ambiguous" ? "存在完全相同的重名任务行，已中止修改" : res.error);
+    }
+  }
+
+  async toggleHomework(item, markDone) {
+    this.clearUndo();
+    const doneDate = todayYMD();
+    const res = await this._hwWrite(
+      md => toggleHomeworkInMd(
+        md,
+        { lineIndex: item.lineIndex, rawLine: item.rawLine },
+        markDone,
+        doneDate
+      ),
+      { blocked: { changed: false, blocked: true }, missing: { changed: false, error: "未找到作业索引文件" } }
+    );
 
     if (!res?.changed) {
-      if (res?.error && !res?.blocked) {
-        this._notify(res.error === "ambiguous" ? "存在完全相同的重名任务行，已中止修改" : res.error);
-      }
+      this._notifyHwError(res);
       return false;
     }
 
@@ -984,25 +977,16 @@ export class StudyHubStore {
     const newLineIndex = res.newLineIndex;
     const origDoneDate = item.doneDate || null;
     this.setUndo(markDone ? `已归档「${item.title}」` : `已恢复待办「${item.title}」`, async () => {
-      const undoRes = await this._enqueueWrite(PATHS.hwIndex, async () => {
-        if (this.state.readFailedPaths[PATHS.hwIndex]) {
-          this._notify(`读取损坏或受阻，已禁止写入：${PATHS.hwIndex}`, 6000);
-          return { changed: false, blocked: true };
-        }
-        const f = this.app.vault.getAbstractFileByPath(PATHS.hwIndex);
-        if (!f) return { changed: false };
-        const latestMd = await this.app.vault.read(f);
-        const parsed = toggleHomeworkInMd(
-          latestMd,
+      const undoRes = await this._hwWrite(
+        md => toggleHomeworkInMd(
+          md,
           { lineIndex: newLineIndex, rawLine: newRawLine },
           !markDone,
           doneDate,
           markDone ? null : origDoneDate
-        );
-        if (!parsed.changed) return { changed: false };
-        await this.app.vault.modify(f, parsed.content);
-        return parsed;
-      });
+        ),
+        { blocked: { changed: false, blocked: true }, missing: { changed: false } }
+      );
       if (!undoRes?.changed) {
         if (!undoRes?.blocked) this._notify("文件已被外部修改，取消撤销");
         return false;
@@ -1016,18 +1000,10 @@ export class StudyHubStore {
   async tidyCompletedHomeworks() {
     this.clearUndo();
     const doneDate = todayYMD();
-    const res = await this._enqueueWrite(PATHS.hwIndex, async () => {
-      if (this.state.readFailedPaths[PATHS.hwIndex]) {
-        this._notify(`读取损坏或受阻，已禁止写入：${PATHS.hwIndex}`, 6000);
-        return { movedCount: 0, blocked: true };
-      }
-      const f = this.app.vault.getAbstractFileByPath(PATHS.hwIndex);
-      if (!f) return { movedCount: 0 };
-      const currentMd = await this.app.vault.read(f);
-      const parsed = tidyCompletedInMd(currentMd, doneDate);
-      if (!parsed.movedCount) return parsed;
-      await this.app.vault.modify(f, parsed.content);
-      return parsed;
+    const res = await this._hwWrite(md => tidyCompletedInMd(md, doneDate), {
+      blocked: { movedCount: 0, blocked: true },
+      missing: { movedCount: 0 },
+      hasChange: r => r.movedCount,
     });
 
     if (!res?.movedCount) return 0;
@@ -1037,18 +1013,9 @@ export class StudyHubStore {
 
     const movedItems = res.moved || [];
     this.setUndo(`已将 ${res.movedCount} 项已勾选作业归入「已完成」`, async () => {
-      const undoRes = await this._enqueueWrite(PATHS.hwIndex, async () => {
-        if (this.state.readFailedPaths[PATHS.hwIndex]) {
-          this._notify(`读取损坏或受阻，已禁止写入：${PATHS.hwIndex}`, 6000);
-          return { changed: false, blocked: true };
-        }
-        const f = this.app.vault.getAbstractFileByPath(PATHS.hwIndex);
-        if (!f) return { changed: false };
-        const latestMd = await this.app.vault.read(f);
-        const reverted = undoTidyInMd(latestMd, movedItems);
-        if (!reverted.changed) return { changed: false };
-        await this.app.vault.modify(f, reverted.content);
-        return reverted;
+      const undoRes = await this._hwWrite(md => undoTidyInMd(md, movedItems), {
+        blocked: { changed: false, blocked: true },
+        missing: { changed: false },
       });
       if (!undoRes?.changed) {
         if (!undoRes?.blocked) this._notify("文件已被外部修改，取消撤销");
@@ -1062,24 +1029,13 @@ export class StudyHubStore {
 
   async addHomework(payload) {
     this.clearUndo();
-    const res = await this._enqueueWrite(PATHS.hwIndex, async () => {
-      if (this.state.readFailedPaths[PATHS.hwIndex]) {
-        this._notify(`读取损坏或受阻，已禁止写入：${PATHS.hwIndex}`, 6000);
-        return { changed: false, blocked: true };
-      }
-      const f = this.app.vault.getAbstractFileByPath(PATHS.hwIndex);
-      if (!f) return { changed: false, error: "未找到作业索引文件" };
-      const currentMd = await this.app.vault.read(f);
-      const parsed = addHomeworkToMd(currentMd, payload);
-      if (!parsed.changed) return parsed;
-      await this.app.vault.modify(f, parsed.content);
-      return parsed;
+    const res = await this._hwWrite(md => addHomeworkToMd(md, payload), {
+      blocked: { changed: false, blocked: true },
+      missing: { changed: false, error: "未找到作业索引文件" },
     });
 
     if (!res?.changed) {
-      if (res?.error && !res?.blocked) {
-        this._notify(res.error === "ambiguous" ? "存在完全相同的重名任务行，已中止修改" : res.error);
-      }
+      this._notifyHwError(res);
       return false;
     }
     await this._loadHomeworks();
@@ -1090,28 +1046,17 @@ export class StudyHubStore {
 
   async updateHomeworkDue(item, newDue) {
     this.clearUndo();
-    const res = await this._enqueueWrite(PATHS.hwIndex, async () => {
-      if (this.state.readFailedPaths[PATHS.hwIndex]) {
-        this._notify(`读取损坏或受阻，已禁止写入：${PATHS.hwIndex}`, 6000);
-        return { changed: false, blocked: true };
-      }
-      const f = this.app.vault.getAbstractFileByPath(PATHS.hwIndex);
-      if (!f) return { changed: false, error: "未找到作业索引文件" };
-      const currentMd = await this.app.vault.read(f);
-      const parsed = updateHomeworkDueInMd(
-        currentMd,
+    const res = await this._hwWrite(
+      md => updateHomeworkDueInMd(
+        md,
         { lineIndex: item.lineIndex, rawLine: item.rawLine },
         newDue
-      );
-      if (!parsed.changed) return parsed;
-      await this.app.vault.modify(f, parsed.content);
-      return parsed;
-    });
+      ),
+      { blocked: { changed: false, blocked: true }, missing: { changed: false, error: "未找到作业索引文件" } }
+    );
 
     if (!res?.changed) {
-      if (res?.error && !res?.blocked) {
-        this._notify(res.error === "ambiguous" ? "存在完全相同的重名任务行，已中止修改" : res.error);
-      }
+      this._notifyHwError(res);
       return false;
     }
     await this._loadHomeworks();
@@ -1142,7 +1087,7 @@ export class StudyHubStore {
       };
     });
 
-    if (!writeRes.ok || !actionResult) return false;
+    if (!writeRes.ok) return false;
     this.state.opportunities = mergedOpps;
     this.emit();
 
@@ -1255,106 +1200,59 @@ export class StudyHubStore {
 
   // ---- Kaoyan Mutations (SSOT: 考研/data/kaoyan-state.json) ----
 
-  async toggleKaoyanChecklistItem(itemId, done) {
+  async _kaoyanWrite(mutate) {
     let result = null;
     let nextState = null;
     const res = await this._writeJson(PATHS.kaoyanStateFile, (diskData) => {
       const base = diskData ? normalizeKaoyanState(diskData) : this.state.kaoyanState;
       if (!base) return null;
-      result = toggleKaoyanChecklistItemInState(base, itemId, done, localIsoNow());
+      result = mutate(base);
       if (!result.changed) return null;
       nextState = result.state;
       return nextState;
     });
-    if (!res.ok || !result?.changed || !nextState) return false;
+    if (!res.ok) return null;
     this.state.kaoyanState = nextState;
     this.emit();
+    return result;
+  }
 
+  async _kaoyanUndo(mutate) {
+    return Boolean(await this._kaoyanWrite(mutate));
+  }
+
+  async toggleKaoyanChecklistItem(itemId, done) {
+    const result = await this._kaoyanWrite(base =>
+      toggleKaoyanChecklistItemInState(base, itemId, done, localIsoNow())
+    );
+    if (!result) return false;
     const prevDone = result.prevDone;
     const labelText = result.item?.text || "本周任务";
-    this.setUndo(done ? `已勾选「${labelText}」` : `已取消勾选「${labelText}」`, async () => {
-      let undoneState = null;
-      const uRes = await this._writeJson(PATHS.kaoyanStateFile, (diskData) => {
-        const base = diskData ? normalizeKaoyanState(diskData) : this.state.kaoyanState;
-        if (!base) return null;
-        const rev = toggleKaoyanChecklistItemInState(base, itemId, prevDone, localIsoNow());
-        if (!rev.changed) return null;
-        undoneState = rev.state;
-        return undoneState;
-      });
-      if (!uRes.ok || !undoneState) return false;
-      this.state.kaoyanState = undoneState;
-      this.emit();
-      return true;
-    });
+    this.setUndo(done ? `已勾选「${labelText}」` : `已取消勾选「${labelText}」`, () =>
+      this._kaoyanUndo(base => toggleKaoyanChecklistItemInState(base, itemId, prevDone, localIsoNow()))
+    );
     return true;
   }
 
   async setKaoyanWeekMode(mode) {
-    let result = null;
-    let nextState = null;
-    const res = await this._writeJson(PATHS.kaoyanStateFile, (diskData) => {
-      const base = diskData ? normalizeKaoyanState(diskData) : this.state.kaoyanState;
-      if (!base) return null;
-      result = setKaoyanWeekModeInState(base, mode, localIsoNow());
-      if (!result.changed) return null;
-      nextState = result.state;
-      return nextState;
-    });
-    if (!res.ok || !result?.changed || !nextState) return false;
-    this.state.kaoyanState = nextState;
-    this.emit();
-
+    const result = await this._kaoyanWrite(base => setKaoyanWeekModeInState(base, mode, localIsoNow()));
+    if (!result) return false;
     const prevMode = result.prevMode;
-    this.setUndo(`周测模式已切换为 ${mode.toUpperCase()}`, async () => {
-      let undoneState = null;
-      const uRes = await this._writeJson(PATHS.kaoyanStateFile, (diskData) => {
-        const base = diskData ? normalizeKaoyanState(diskData) : this.state.kaoyanState;
-        if (!base) return null;
-        const rev = setKaoyanWeekModeInState(base, prevMode, localIsoNow());
-        if (!rev.changed) return null;
-        undoneState = rev.state;
-        return undoneState;
-      });
-      if (!uRes.ok || !undoneState) return false;
-      this.state.kaoyanState = undoneState;
-      this.emit();
-      return true;
-    });
+    this.setUndo(`周测模式已切换为 ${mode.toUpperCase()}`, () =>
+      this._kaoyanUndo(base => setKaoyanWeekModeInState(base, prevMode, localIsoNow()))
+    );
     return true;
   }
 
   async saveKaoyanPaperMarks(paperMarks) {
-    let result = null;
-    let nextState = null;
-    const res = await this._writeJson(PATHS.kaoyanStateFile, (diskData) => {
-      const base = diskData ? normalizeKaoyanState(diskData) : this.state.kaoyanState;
-      if (!base) return null;
-      result = setKaoyanPaperMarksInState(base, paperMarks, localIsoNow());
-      if (!result.changed) return null;
-      nextState = result.state;
-      return nextState;
-    });
-    if (!res.ok || !result?.changed || !nextState) return false;
-    this.state.kaoyanState = nextState;
-    this.emit();
-
+    const result = await this._kaoyanWrite(base =>
+      setKaoyanPaperMarksInState(base, paperMarks, localIsoNow())
+    );
+    if (!result) return false;
     const prevMarks = result.prevMarks;
-    this.setUndo(result.paperMarks ? "已保存本周纸面三符提示" : "已清空本周纸面三符提示", async () => {
-      let undoneState = null;
-      const uRes = await this._writeJson(PATHS.kaoyanStateFile, (diskData) => {
-        const base = diskData ? normalizeKaoyanState(diskData) : this.state.kaoyanState;
-        if (!base) return null;
-        const rev = setKaoyanPaperMarksInState(base, prevMarks, localIsoNow());
-        if (!rev.changed) return null;
-        undoneState = rev.state;
-        return undoneState;
-      });
-      if (!uRes.ok || !undoneState) return false;
-      this.state.kaoyanState = undoneState;
-      this.emit();
-      return true;
-    });
+    this.setUndo(result.paperMarks ? "已保存本周纸面三符提示" : "已清空本周纸面三符提示", () =>
+      this._kaoyanUndo(base => setKaoyanPaperMarksInState(base, prevMarks, localIsoNow()))
+    );
     return true;
   }
 
