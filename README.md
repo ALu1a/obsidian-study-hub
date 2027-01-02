@@ -27,7 +27,8 @@
 │   ├── icons.js              # 内联线性 SVG 图标
 │   └── views/                # 6 个核心视图模块 + shared.js 公共视图工具
 ├── tests/
-│   ├── bundle.test.mjs       # 打包产物加载、清单一致、CSS 平衡与移动端红线校验
+│   ├── bundle.test.mjs       # 打包产物加载、六视图与刷题渲染冒烟、清单一致、CSS 平衡与移动端红线校验
+│   ├── build.test.mjs        # 构建源码压缩的字面量保留、正则/除法与换行语义测试
 │   ├── core.test.mjs         # 核心纯函数单元测试
 │   ├── display-guards.test.mjs # 展示边界与异常日期守卫测试
 │   ├── dom-patch.test.mjs    # Keyed DOM Patch、焦点保护与动效降级测试
@@ -64,7 +65,7 @@ npm run check
 仓库已配置 [GitHub Actions CI](.github/workflows/ci.yml)，在每次向 `main` 提交 PR 或推送时自动在 Node 22 与 Node 24 环境下运行 `npm run check`：
 
 - 全量单元测试（`tests/*.test.mjs`，覆盖核心纯函数、数据层、DOM 补丁、主入口生命周期、视觉契约及各视图交互）
-- 打包产物加载与插件类导出冒烟测试（`tests/bundle.test.mjs`）
+- 打包产物加载、六视图与刷题渲染及插件类导出冒烟测试（`tests/bundle.test.mjs`）
 - `manifest.json` 与 `package.json` 版本及必填字段一致性检查
 - `styles.css` 与 `snippets/*.css` 语法括号平衡检查
 - 移动端兼容性（禁止 `src/` 引入 Node 内置模块）与硬编码本机路径拦截
