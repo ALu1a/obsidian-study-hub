@@ -3,15 +3,51 @@ import assert from "node:assert/strict";
 import { parseHomeworkIndex } from "../src/core.js";
 import { renderHomeworkBoard } from "../src/views/HomeworkBoard.js";
 
+function createFakeText(str) {
+  const node = {
+    nodeType: 3,
+    textContent: String(str ?? ""),
+    parentNode: null,
+    cloneNode() {
+      return createFakeText(node.textContent);
+    },
+  };
+  return node;
+}
+
 function createFakeElement(tag) {
   const attrs = new Map();
   const listeners = new Map();
   let innerHtml = "";
   let text = "";
 
+  const classList = {
+    add(...names) {
+      const set = new Set(node.className.split(/\s+/).filter(Boolean));
+      for (const n of names) if (n) set.add(String(n));
+      node.className = [...set].join(" ");
+    },
+    remove(...names) {
+      const drop = new Set(names.map(String));
+      node.className = node.className.split(/\s+/).filter(Boolean).filter((n) => !drop.has(n)).join(" ");
+    },
+    contains(name) {
+      return node.className.split(/\s+/).filter(Boolean).includes(String(name));
+    },
+    toggle(name, force) {
+      const has = classList.contains(name);
+      const next = force === undefined ? !has : Boolean(force);
+      if (next) classList.add(name);
+      else classList.remove(name);
+      return next;
+    },
+  };
+
   const node = {
+    nodeType: 1,
     tagName: String(tag).toUpperCase(),
     className: "",
+    classList,
     type: "",
     value: "",
     title: "",
@@ -27,20 +63,61 @@ function createFakeElement(tag) {
     set innerHTML(val) {
       innerHtml = String(val ?? "");
       text = innerHtml.replace(/<[^>]*>/g, "");
+      for (const child of this.children) child.parentNode = null;
+      this.children = [];
     },
     get textContent() {
       if (this.children.length === 0) return text;
       return text + this.children.map(c => c.textContent).join("");
     },
     set textContent(val) {
+      for (const child of this.children) child.parentNode = null;
       text = String(val ?? "");
       innerHtml = text;
       this.children = [];
     },
+    get firstChild() {
+      return this.children[0] || null;
+    },
+    get lastChild() {
+      return this.children[this.children.length - 1] || null;
+    },
+    get firstElementChild() {
+      return this.children.find((c) => c.nodeType === 1) || null;
+    },
+    get lastElementChild() {
+      for (let i = this.children.length - 1; i >= 0; i--) {
+        if (this.children[i].nodeType === 1) return this.children[i];
+      }
+      return null;
+    },
+    get nextSibling() {
+      const siblings = this.parentNode?.children || [];
+      const idx = siblings.indexOf(this);
+      return idx >= 0 ? siblings[idx + 1] || null : null;
+    },
+    get nextElementSibling() {
+      const siblings = this.parentNode?.children || [];
+      let idx = siblings.indexOf(this);
+      if (idx < 0) return null;
+      for (idx += 1; idx < siblings.length; idx++) {
+        if (siblings[idx].nodeType === 1) return siblings[idx];
+      }
+      return null;
+    },
     appendChild(child) {
       if (child) {
+        if (child.parentNode) child.parentNode.removeChild?.(child);
         child.parentNode = this;
         this.children.push(child);
+      }
+      return child;
+    },
+    removeChild(child) {
+      const idx = this.children.indexOf(child);
+      if (idx >= 0) {
+        this.children.splice(idx, 1);
+        child.parentNode = null;
       }
       return child;
     },
@@ -55,11 +132,29 @@ function createFakeElement(tag) {
       if (!listeners.has(type)) listeners.set(type, []);
       listeners.get(type).push(fn);
     },
-    async dispatch(type, ev = {}) {
+    __emit(type, ev) {
       const fns = listeners.get(type) || [];
-      for (const fn of fns) {
-        await fn({ target: this, currentTarget: this, preventDefault() {}, ...ev });
+      return fns.map((fn) => fn(ev));
+    },
+    async dispatch(type, ev = {}) {
+      const event = { target: this, preventDefault() {}, ...ev };
+      const pending = [];
+      let current = this;
+      while (current) {
+        event.currentTarget = current;
+        const results = current.__emit?.(type, event) || [];
+        for (const r of results) pending.push(r);
+        current = current.parentNode;
       }
+      for (const r of pending) await r;
+    },
+    closest(selector) {
+      let current = this;
+      while (current && current.nodeType === 1) {
+        if (current.matches(selector)) return current;
+        current = current.parentNode;
+      }
+      return null;
     },
     matches(selector) {
       const trimmed = selector.trim();
@@ -72,7 +167,13 @@ function createFakeElement(tag) {
         } else if (part.startsWith("#")) {
           if (attrs.get("id") !== part.slice(1)) return false;
         } else if (part.startsWith("[") && part.endsWith("]")) {
-          const m = part.slice(1, -1).match(/^([^=]+)=["']?([^"']*)["']?$/);
+          const inner = part.slice(1, -1);
+          const eq = inner.indexOf("=");
+          if (eq === -1) {
+            if (!attrs.has(inner.trim())) return false;
+            continue;
+          }
+          const m = inner.match(/^([^=]+)=["']?([^"']*)["']?$/);
           if (!m) return false;
           const k = m[1].trim();
           const v = m[2];
@@ -98,6 +199,27 @@ function createFakeElement(tag) {
     querySelector(selector) {
       return this.querySelectorAll(selector)[0] || null;
     },
+    cloneNode(deep) {
+      const clone = createFakeElement(this.tagName);
+      clone.className = this.className;
+      clone.type = this.type;
+      clone.value = this.value;
+      clone.title = this.title;
+      clone.checked = this.checked;
+      clone.disabled = this.disabled;
+      clone.open = this.open;
+      clone.selected = this.selected;
+      for (const [k, v] of attrs) clone.setAttribute(k, v);
+      clone.__setRawState(text, innerHtml);
+      if (deep) {
+        for (const child of this.children) clone.appendChild(child.cloneNode(true));
+      }
+      return clone;
+    },
+    __setRawState(nextText, nextHtml) {
+      text = String(nextText ?? "");
+      innerHtml = String(nextHtml ?? "");
+    },
   };
   return node;
 }
@@ -107,11 +229,11 @@ function createFakeDocument() {
     createElement(tag) {
       return createFakeElement(tag);
     },
+    createElementNS(_ns, tag) {
+      return createFakeElement(tag);
+    },
     createTextNode(str) {
-      return {
-        nodeType: 3,
-        textContent: String(str ?? ""),
-      };
+      return createFakeText(str);
     },
   };
 }
@@ -405,5 +527,143 @@ test("Issue #22: failed due date edits and clears rollback value and restore con
     assert.deepEqual(calls[2], { title: "有日期作业", nextDue: "" });
     assert.deepEqual(calls[6], { title: "有日期作业", nextDue: "2027-01-20" });
     assert.deepEqual(calls[7], { title: "无日期作业", nextDue: "2027-01-25" });
+  });
+});
+
+test("delegated row actions open the title, rich-note targets, and keep external links native", async () => {
+  await withFakeDom(async () => {
+    const md = [
+      "## 待完成",
+      "- [ ] **数据结构｜[实验四](数据结构/实验四.md)**（见 [要求](作业/样例.md) 与 [[复习/高数/笔记|笔记]] 和 [官网](https://example.com/a)）",
+      "",
+      "## 已完成",
+    ].join("\n");
+
+    const openCalls = [];
+    const store = {
+      state: makeHwState(md),
+      openFile(p) {
+        openCalls.push(p);
+      },
+      async toggleHomework() {
+        return true;
+      },
+    };
+
+    const container = createFakeElement("div");
+    renderHomeworkBoard(container, store, {}, { rerender() {} });
+
+    const row = container.querySelector(".sh-hw-row");
+    assert.ok(row, "todo row should render");
+    const titleBtn = row.querySelector(".sh-link-btn");
+    await titleBtn.dispatch("click");
+    assert.deepEqual(openCalls, ["作业/数据结构/实验四.md"]);
+
+    const noteLinks = row.querySelectorAll(".sh-link-btn.is-inline");
+    assert.equal(noteLinks.length, 2);
+    await noteLinks[0].dispatch("click");
+    await noteLinks[1].dispatch("click");
+    assert.deepEqual(openCalls, ["作业/数据结构/实验四.md", "作业/样例.md", "复习/高数/笔记"]);
+
+    const external = row.querySelector("a");
+    assert.ok(external, "external markdown link should be an anchor");
+    assert.equal(external.href, "https://example.com/a");
+    assert.equal(external.target, "_blank");
+    assert.equal(external.rel, "noopener noreferrer");
+    assert.equal(external.textContent, "官网");
+    await external.dispatch("click");
+    assert.equal(openCalls.length, 3, "native anchor click must not open an in-app file");
+    assert.match(row.textContent, /实验四/);
+    assert.match(row.textContent, /官网/);
+  });
+});
+
+test("delegated checkbox stays optimistic and rolls back todo rows on false or rejection", async () => {
+  await withFakeDom(async () => {
+    const md = [
+      "## 待完成",
+      "- [ ] **高数｜作业一**",
+      "- [ ] **英语｜作业二**",
+      "",
+      "## 已完成",
+    ].join("\n");
+
+    let mode = "defer";
+    let resolveToggle = null;
+    const store = {
+      state: makeHwState(md),
+      openFile() {},
+      tidyCompletedHomeworks() {},
+      toggleHomework() {
+        if (mode === "defer") {
+          return new Promise((resolve) => {
+            resolveToggle = () => resolve(false);
+          });
+        }
+        if (mode === "reject") return Promise.reject(new Error("write failed"));
+        return Promise.resolve(false);
+      },
+    };
+
+    const container = createFakeElement("div");
+    renderHomeworkBoard(container, store, {}, { rerender() {} });
+    const rows = container.querySelectorAll(".sh-hw-row");
+    assert.equal(rows.length, 2);
+    const firstRow = rows[0];
+    const cb = firstRow.querySelector(".sh-checkbox");
+
+    cb.checked = true;
+    const pending = cb.dispatch("change");
+    assert.equal(firstRow.classList.contains("is-done"), true, "optimistic archive class");
+    resolveToggle();
+    await pending;
+    assert.equal(cb.checked, false, "false result must restore checkbox");
+    assert.equal(firstRow.classList.contains("is-done"), false, "false result must restore row");
+
+    mode = "reject";
+    cb.checked = true;
+    await cb.dispatch("change");
+    assert.equal(cb.checked, false, "rejected write must restore checkbox");
+    assert.equal(firstRow.classList.contains("is-done"), false, "rejected write must restore row");
+    assert.equal(rows[1].classList.contains("is-done"), false, "other rows stay untouched");
+  });
+});
+
+test("delegated actions resolve rows across grouped sections and urgent filter keeps only 3-day due items", async () => {
+  await withFakeDom(async () => {
+    const md = [
+      "## 待完成",
+      "- [ ] **数据结构｜[实验一](数据结构/实验一.md)**（待提交） 📅 2026-12-31",
+      "- [ ] **高等数学｜习题一**（待提交） 📅 2027-02-10",
+      "",
+      "## 已完成",
+    ].join("\n");
+
+    const openCalls = [];
+    const store = {
+      state: makeHwState(md),
+      openFile(p) {
+        openCalls.push(p);
+      },
+      tidyCompletedHomeworks() {},
+      async toggleHomework() {
+        return true;
+      },
+    };
+
+    const grouped = createFakeElement("div");
+    renderHomeworkBoard(grouped, store, { hwFilter: "by-course" }, { rerender() {} });
+    const groupedRows = grouped.querySelectorAll(".sh-hw-row");
+    assert.equal(groupedRows.length, 2);
+    const secondTitle = groupedRows[1].querySelector(".sh-link-btn");
+    await secondTitle.dispatch("click");
+    assert.deepEqual(openCalls, ["作业/00-作业索引.md"], "rows without linkPath fall back to the index");
+
+    const urgent = createFakeElement("div");
+    renderHomeworkBoard(urgent, store, { hwFilter: "urgent" }, { rerender() {} });
+    const urgentRows = urgent.querySelectorAll(".sh-hw-row");
+    assert.equal(urgentRows.length, 1);
+    assert.match(urgentRows[0].textContent, /实验一/);
+    assert.doesNotMatch(urgentRows[0].textContent, /习题一/);
   });
 });
