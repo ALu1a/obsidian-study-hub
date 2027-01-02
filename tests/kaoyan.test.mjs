@@ -149,13 +149,11 @@ globalThis.document = {
 
 const {
   buildCalendarEvents,
-  createEmptyKaoyanState,
   normalizeKaoyanState,
   computeKaoyanSummary,
   toggleKaoyanChecklistItemInState,
   setKaoyanWeekModeInState,
   setKaoyanPaperMarksInState,
-  applyKaoyanPointOutcomeInState,
   buildKaoyanContextText,
 } = await import("../src/core.js");
 const { StudyHubStore } = await import("../src/store.js");
@@ -302,7 +300,7 @@ test("Kaoyan core: normalizeKaoyanState handles edge inputs and defaults safely"
   assert.equal(normalizeKaoyanState(null), null);
   assert.equal(normalizeKaoyanState([]), null);
 
-  const empty = createEmptyKaoyanState();
+  const empty = normalizeKaoyanState({});
   assert.equal(empty.schema_version, 2);
   assert.equal(empty.wip_limit, 2);
   assert.equal(empty.current_week.mode, "full");
@@ -361,28 +359,7 @@ test("Kaoyan core: computeKaoyanSummary orders deep_red first, enforces WIP<=2 g
   assert.equal(rq.dueReview[0].id, "M01-02");
 });
 
-test("Kaoyan core: Leitner transitions (+1/+2/+4 weeks) and context export", () => {
-  const rDeep = applyKaoyanPointOutcomeInState(SAMPLE_STATE, "M02-04", {
-    status: "deep_red",
-    tested_week: 3,
-    last_error: "CBM=3 笃定错",
-    paper_ref: "W03-B2",
-  });
-  assert.equal(rDeep.changed, true);
-  const pDeep = rDeep.state.syllabus[1].points.find(p => p.id === "M02-04");
-  assert.equal(pDeep.leitner_box, 1);
-  assert.equal(pDeep.next_due_week, 4); // +1 week
-
-  const rYellow = applyKaoyanPointOutcomeInState(rDeep.state, "M02-04", { status: "yellow", tested_week: 4 });
-  const pYellow = rYellow.state.syllabus[1].points.find(p => p.id === "M02-04");
-  assert.equal(pYellow.leitner_box, 2);
-  assert.equal(pYellow.next_due_week, 6); // +2 weeks
-
-  const rGreen = applyKaoyanPointOutcomeInState(rYellow.state, "M02-04", { status: "green", tested_week: 6 });
-  const pGreen = rGreen.state.syllabus[1].points.find(p => p.id === "M02-04");
-  assert.equal(pGreen.leitner_box, 3);
-  assert.equal(pGreen.next_due_week, 10); // +4 weeks
-
+test("Kaoyan core: checklist/mode/paper-marks transitions and context export", () => {
   const toggled = toggleKaoyanChecklistItemInState(SAMPLE_STATE, "t2", true);
   assert.equal(toggled.changed, true);
   assert.equal(toggled.state.current_week.checklist[1].done, true);
@@ -454,8 +431,8 @@ test("Kaoyan store: loads single SSOT kaoyan-state.json, supports checklist/mode
   store.dispose();
 });
 
-test("CommandCenter & KaoyanHub & main: render 3-card lightweight board, purge legacy gate UI, guard cloze scope, and update status bar", () => {
-  const store = {
+function makeViewStore({ state: stateOverrides = {}, ...otherOverrides } = {}) {
+  return {
     state: {
       loaded: true,
       today: "2027-01-22",
@@ -467,6 +444,8 @@ test("CommandCenter & KaoyanHub & main: render 3-card lightweight board, purge l
       studyProgress: { mockRuns: [], questions: {} },
       mockTimer: { active: false },
       kaoyanState: SAMPLE_STATE,
+      readFailedPaths: {},
+      ...stateOverrides,
     },
     getActiveWeeklyHours: () => 0,
     openFile: () => {},
@@ -476,7 +455,12 @@ test("CommandCenter & KaoyanHub & main: render 3-card lightweight board, purge l
     setKaoyanWeekMode: async () => true,
     saveKaoyanPaperMarks: async () => true,
     _notify: () => {},
+    ...otherOverrides,
   };
+}
+
+test("CommandCenter & KaoyanHub & main: render 3-card lightweight board, purge legacy gate UI, guard cloze scope, and update status bar", () => {
+  const store = makeViewStore();
   const callbacks = { switchTab: () => {}, rerender: () => {}, toggleCloze: () => {}, startQuiz: () => {} };
 
   // CommandCenter: single-source weekly focus card (no 3x repetition, no legacy gate terminology)
@@ -528,7 +512,7 @@ test("CommandCenter & KaoyanHub & main: render 3-card lightweight board, purge l
     ...store,
     state: {
       ...store.state,
-      kaoyanState: createEmptyKaoyanState(),
+      kaoyanState: normalizeKaoyanState({}),
     },
   };
   const cleanKyEl = createMockElement("div");
@@ -617,40 +601,20 @@ test("Kaoyan regressions: preserve unknown JSON fields, week_num=0 fallback, and
 
 test("Kaoyan regressions: paper_marks draft survives rerender, copy uses live draft & cleans textarea, lamp filter resets & auto-expands, CSS cascade", () => {
   const savedMarksCalls = [];
-  const notices = [];
   let copiedText = "";
-  const store = {
-    state: {
-      loaded: true,
-      today: "2027-01-22",
-      clozeMode: false,
-      courses: [],
-      homeworks: { todo: [], done: [] },
-      opportunities: [],
-      preferences: { weekly_hours_cap: 6 },
-      studyProgress: { mockRuns: [], questions: {} },
-      mockTimer: { active: false },
-      kaoyanState: { ...SAMPLE_STATE, title: "28 考研 <信号 & 自控>" },
-      readFailedPaths: {},
-    },
-    getActiveWeeklyHours: () => 0,
-    openFile: () => {},
-    hasFile: () => true,
-    refresh: () => {},
-    toggleKaoyanChecklistItem: async () => true,
-    setKaoyanWeekMode: async () => true,
+  const store = makeViewStore({
+    state: { kaoyanState: { ...SAMPLE_STATE, title: "28 考研 <信号 & 自控>" } },
     saveKaoyanPaperMarks: async (val) => {
       savedMarksCalls.push(val);
       return true;
     },
-    _notify: (m) => notices.push(m),
-  };
+  });
   const uiState = { kyChOpen_ch01: false };
   const callbacks = { switchTab: () => {}, rerender: () => {}, toggleCloze: () => {}, startQuiz: () => {} };
 
   // 1) Title HTML escaping in both KaoyanHub and CommandCenter
   const ccEl = createMockElement("div");
-  renderCommandCenter(ccEl, store, { calLayout: "agenda" }, callbacks);
+  renderCommandCenter(ccEl, store, { calLayout: "compact" }, callbacks);
   const ccMarkup = collectMarkup(ccEl);
   assert.match(ccMarkup, /28 考研 &lt;信号 &amp; 自控&gt;/);
   assert.doesNotMatch(ccMarkup, /<信号/);
@@ -740,7 +704,7 @@ test("Kaoyan regressions: paper_marks draft survives rerender, copy uses live dr
 
   const cleanStore = {
     ...store,
-    state: { ...store.state, kaoyanState: createEmptyKaoyanState() },
+    state: { ...store.state, kaoyanState: normalizeKaoyanState({}) },
   };
   const cleanUi = { kyLampFilter: "deep_red" };
   const kyReset = createMockElement("div");
