@@ -12,8 +12,13 @@ function resolveRelativeHomeworkPath(href) {
   return `作业/${raw}`;
 }
 
-function appendRichNote(containerEl, noteText, store) {
+function appendRichNote(containerEl, noteText) {
   const text = String(noteText || "");
+  if (!text) return;
+  if (!text.includes("[")) {
+    containerEl.appendChild(document.createTextNode(text));
+    return;
+  }
   const tokenRe = /\[([^\]]+)\]\(([^)]+)\)|\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g;
   let lastIndex = 0;
   let m;
@@ -39,7 +44,7 @@ function appendRichNote(containerEl, noteText, store) {
           btn.type = "button";
           btn.className = "sh-link-btn is-inline";
           btn.textContent = label;
-          btn.addEventListener("click", () => store.openFile(resolved));
+          btn.setAttribute("data-hw-path", resolved);
           containerEl.appendChild(btn);
         } else {
           containerEl.appendChild(document.createTextNode(m[0]));
@@ -52,7 +57,7 @@ function appendRichNote(containerEl, noteText, store) {
       btn.type = "button";
       btn.className = "sh-link-btn is-inline";
       btn.textContent = label;
-      btn.addEventListener("click", () => store.openFile(target));
+      btn.setAttribute("data-hw-path", target);
       containerEl.appendChild(btn);
     }
     lastIndex = tokenRe.lastIndex;
@@ -61,6 +66,242 @@ function appendRichNote(containerEl, noteText, store) {
   if (lastIndex < text.length) {
     containerEl.appendChild(document.createTextNode(text.slice(lastIndex)));
   }
+}
+
+// 行模板缓存（按 document 隔离，测试可替换全局 document）
+const HW_ROW_TEMPLATES = new WeakMap();
+
+function buildHwCalendarIcon(doc) {
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = doc.createElementNS(NS, "svg");
+  const attrs = {
+    viewBox: "0 0 24 24",
+    "aria-hidden": "true",
+  };
+  for (const [k, v] of Object.entries(attrs)) svg.setAttribute(k, v);
+  const path = doc.createElementNS(NS, "path");
+  path.setAttribute(
+    "d",
+    "M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM16 2v4M8 2v4M3 10h18"
+  );
+  svg.appendChild(path);
+  return svg;
+}
+
+function buildHwTodoRowTemplate(doc, icon, withNote, withDue) {
+  const row = doc.createElement("div");
+  row.className = "sh-hw-row";
+  const cb = doc.createElement("input");
+  cb.type = "checkbox";
+  cb.className = "sh-checkbox";
+  row.appendChild(cb);
+  const info = doc.createElement("div");
+  info.className = "sh-item-main";
+  const titleBtn = doc.createElement("button");
+  titleBtn.type = "button";
+  titleBtn.className = "sh-link-btn";
+  const strong = doc.createElement("strong");
+  titleBtn.appendChild(strong);
+  titleBtn.appendChild(doc.createTextNode(""));
+  info.appendChild(titleBtn);
+  if (withNote) {
+    const noteEl = doc.createElement("div");
+    noteEl.className = "sh-item-meta";
+    info.appendChild(noteEl);
+  }
+  const badges = doc.createElement("div");
+  badges.className = "sh-badge-row";
+  info.appendChild(badges);
+  row.appendChild(info);
+  const dateWrap = doc.createElement("div");
+  dateWrap.className = "sh-hw-date-wrap";
+  const chip = doc.createElement("span");
+  chip.className = "sh-date-chip";
+  chip.appendChild(icon.cloneNode(true));
+  chip.appendChild(doc.createTextNode(""));
+  const dateInput = doc.createElement("input");
+  dateInput.type = "date";
+  dateInput.className = "sh-date-native sh-date-inline";
+  chip.appendChild(dateInput);
+  dateWrap.appendChild(chip);
+  if (withDue) {
+    const clearBtn = doc.createElement("button");
+    clearBtn.type = "button";
+    clearBtn.className = "sh-date-clear";
+    clearBtn.title = "清空截止日期";
+    clearBtn.setAttribute("aria-label", "清空截止日期");
+    clearBtn.textContent = "×";
+    dateWrap.appendChild(clearBtn);
+  }
+  row.appendChild(dateWrap);
+  return row;
+}
+
+function buildHwDoneRowTemplate(doc, withLink, withDate) {
+  const row = doc.createElement("div");
+  row.className = "sh-hw-row is-done";
+  const cb = doc.createElement("input");
+  cb.type = "checkbox";
+  cb.className = "sh-checkbox";
+  row.appendChild(cb);
+  const info = doc.createElement("div");
+  info.className = "sh-item-main";
+  if (withLink) {
+    const titleBtn = doc.createElement("button");
+    titleBtn.type = "button";
+    titleBtn.className = "sh-link-btn";
+    const strong = doc.createElement("strong");
+    titleBtn.appendChild(strong);
+    titleBtn.appendChild(doc.createTextNode(""));
+    info.appendChild(titleBtn);
+  } else {
+    const title = doc.createElement("div");
+    title.className = "sh-item-title";
+    info.appendChild(title);
+  }
+  if (withDate) {
+    const meta = doc.createElement("div");
+    meta.className = "sh-item-meta";
+    info.appendChild(meta);
+  }
+  row.appendChild(info);
+  return row;
+}
+
+function hwTemplateCache() {
+  const doc = document;
+  let cache = HW_ROW_TEMPLATES.get(doc);
+  if (!cache) {
+    cache = { icon: null, pill: null, todo: new Map(), done: new Map() };
+    HW_ROW_TEMPLATES.set(doc, cache);
+  }
+  return cache;
+}
+
+function getHwTodoTemplate(withNote, withDue) {
+  const cache = hwTemplateCache();
+  const key = `${withNote ? "note" : "plain"}-${withDue ? "due" : "nodue"}`;
+  let template = cache.todo.get(key);
+  if (!template) {
+    if (!cache.icon) cache.icon = buildHwCalendarIcon(document);
+    template = buildHwTodoRowTemplate(document, cache.icon, withNote, withDue);
+    cache.todo.set(key, template);
+  }
+  return { template, cache };
+}
+
+function getHwDoneTemplate(withLink, withDate) {
+  const cache = hwTemplateCache();
+  const key = `${withLink ? "link" : "text"}-${withDate ? "meta" : "plain"}`;
+  let template = cache.done.get(key);
+  if (!template) {
+    template = buildHwDoneRowTemplate(document, withLink, withDate);
+    cache.done.set(key, template);
+  }
+  return template;
+}
+
+function newHwPill(cache, tone, label) {
+  if (!cache.pill) {
+    cache.pill = document.createElement("span");
+  }
+  const pill = cache.pill.cloneNode(true);
+  pill.className = `sh-pill sh-pill-${tone}`;
+  pill.textContent = label;
+  return pill;
+}
+
+async function handleHwToggle(rowEl, cb, entry, store) {
+  const { item, kind } = entry;
+  if (kind === "todo") {
+    // 0ms 乐观勾选 + 失败回滚
+    rowEl.classList?.add("is-done");
+    let ok = false;
+    try {
+      ok = await store.toggleHomework(item, true);
+    } catch (_) {
+      ok = false;
+    }
+    if (!ok) {
+      cb.checked = !!item.completed;
+      rowEl.classList?.remove("is-done");
+    }
+    return;
+  }
+  rowEl.classList?.remove("is-done");
+  let ok = false;
+  try {
+    ok = await store.toggleHomework(item, false);
+  } catch (_) {
+    ok = false;
+  }
+  if (!ok) {
+    cb.checked = true;
+    rowEl.classList?.add("is-done");
+  }
+}
+
+async function applyHwDue(liveWrap, item, nextDue, store) {
+  const liveInput = liveWrap?.querySelector?.("input[type='date']") || null;
+  if (!liveInput) return;
+  const liveChip = liveWrap.querySelector?.(".sh-date-chip") || null;
+  const liveClear = liveWrap.querySelector?.(".sh-date-clear") || null;
+  liveInput.disabled = true;
+  liveChip?.classList?.add("is-disabled");
+  if (liveClear) liveClear.disabled = true;
+  let ok = false;
+  try {
+    ok = await store.updateHomeworkDue(item, nextDue);
+  } catch (_) {
+    ok = false;
+  } finally {
+    if (!ok) liveInput.value = item.due || "";
+    liveInput.disabled = false;
+    liveChip?.classList?.remove("is-disabled");
+    if (liveClear) liveClear.disabled = false;
+  }
+}
+
+function bindHwRowActions(root, rowEntries, store) {
+  const contextFor = (ev) => {
+    const rowEl = ev?.target?.closest?.(".sh-hw-row") || null;
+    if (!rowEl) return null;
+    const key = rowEl.getAttribute?.("data-key") || "";
+    const entry = rowEntries.get(key);
+    return entry ? { rowEl, entry } : null;
+  };
+
+  on(root, "click", (ev) => {
+    const ctx = contextFor(ev);
+    if (!ctx) return;
+    const target = ev.target;
+    const clearBtn = target?.closest?.(".sh-date-clear");
+    if (clearBtn) {
+      applyHwDue(clearBtn.closest?.(".sh-hw-date-wrap"), ctx.entry.item, "", store);
+      return;
+    }
+    const linkBtn = target?.closest?.(".sh-link-btn");
+    if (!linkBtn) return;
+    const path = linkBtn.getAttribute?.("data-hw-path");
+    if (path != null) {
+      store.openFile(path);
+      return;
+    }
+    const { item, kind } = ctx.entry;
+    store.openFile(kind === "todo" ? (item.linkPath || "作业/00-作业索引.md") : item.linkPath);
+  });
+
+  on(root, "change", (ev) => {
+    const ctx = contextFor(ev);
+    if (!ctx) return;
+    const target = ev.target;
+    const type = String(target?.type || "").toLowerCase();
+    if (type === "checkbox") {
+      handleHwToggle(ctx.rowEl, target, ctx.entry, store);
+    } else if (type === "date") {
+      applyHwDue(target?.closest?.(".sh-hw-date-wrap"), ctx.entry.item, target.value || "", store);
+    }
+  });
 }
 
 export function renderHomeworkBoard(container, store, uiState, callbacks) {
@@ -74,6 +315,16 @@ export function renderHomeworkBoard(container, store, uiState, callbacks) {
   const totalCount = activeTodo.length + doneAll.length + misplaced.length;
   const doneCount = doneAll.length + misplaced.length;
   const pct = totalCount ? Math.round((doneCount / totalCount) * 100) : 0;
+  const dayDiffCache = new Map();
+  const daysFromToday = (due) => {
+    if (!due) return null;
+    let days = dayDiffCache.get(due);
+    if (days === undefined) {
+      days = diffDays(due, today);
+      dayDiffCache.set(due, days);
+    }
+    return days;
+  };
 
   if (!uiState.hwFilter) uiState.hwFilter = "all"; // "all" | "urgent" | "by-course"
   if (!uiState.hwCourse) uiState.hwCourse = "全部课程";
@@ -83,6 +334,7 @@ export function renderHomeworkBoard(container, store, uiState, callbacks) {
     uiState.hwCourse = "全部课程";
   }
 
+  const rowEntries = new Map();
   const root = setKey(el("div", "sh-view sh-hw"), "view-hw");
 
   // 头部无框单行出版物指标带（接入融合顶栏，降级原塞满徽章的卡片标尺）
@@ -97,7 +349,7 @@ export function renderHomeworkBoard(container, store, uiState, callbacks) {
 
   const dated = activeTodo.filter(x => x.due).sort((a, b) => a.due.localeCompare(b.due));
   if (dated.length) {
-    const left = diffDays(dated[0].due, today);
+    const left = daysFromToday(dated[0].due);
     const tag = left < 0 ? `已逾期 ${-left} 天` : left === 0 ? "今日截止" : left === 1 ? "明日截止" : `剩 ${left} 天`;
     chips.appendChild(el("span", "sh-pill sh-pill-cinnabar", `最近截止：${dated[0].due.slice(5)}（${tag}）`));
   }
@@ -166,7 +418,7 @@ export function renderHomeworkBoard(container, store, uiState, callbacks) {
     list = list.filter(x => x.course === uiState.hwCourse);
   }
   if (uiState.hwFilter === "urgent") {
-    list = list.filter(x => x.due && diffDays(x.due, today) <= 3);
+    list = list.filter(x => x.due && daysFromToday(x.due) <= 3);
   }
   list.sort((a, b) => (a.due || "9999").localeCompare(b.due || "9999"));
 
@@ -181,13 +433,13 @@ export function renderHomeworkBoard(container, store, uiState, callbacks) {
     for (const [course, items] of groups.entries()) {
       const sec = el("section", "sh-card");
       sec.appendChild(el("div", "sh-card-head", `<div class="sh-card-title">${escapeHtml(course)}</div><span class="sh-pill sh-pill-ochre">${items.length} 项</span>`));
-      for (const it of items) sec.appendChild(renderHwItem(it, today, store));
+      for (const it of items) sec.appendChild(renderHwItem(it, daysFromToday, rowEntries));
       root.appendChild(sec);
     }
   } else {
     const sec = el("section", "sh-card");
     sec.appendChild(el("div", "sh-card-head", `<div class="sh-card-title">${ICONS.checkSquare(15)}<span>待完成清单（勾选即自动归档至已完成）</span></div>`));
-    for (const it of list) sec.appendChild(renderHwItem(it, today, store));
+    for (const it of list) sec.appendChild(renderHwItem(it, daysFromToday, rowEntries));
     root.appendChild(sec);
   }
 
@@ -206,7 +458,7 @@ export function renderHomeworkBoard(container, store, uiState, callbacks) {
     );
     const misplacedList = el("div", "sh-done-list");
     for (const it of misplaced) {
-      misplacedList.appendChild(renderDoneHwRow(it, store, "取消勾选将恢复为待完成"));
+      misplacedList.appendChild(renderDoneHwRow(it, rowEntries, "取消勾选将恢复为待完成"));
     }
     misplacedSec.appendChild(misplacedList);
     root.appendChild(misplacedSec);
@@ -224,7 +476,7 @@ export function renderHomeworkBoard(container, store, uiState, callbacks) {
   const showAllDone = Boolean(uiState.hwDoneShowAll);
   const shownDone = showAllDone ? doneAll : doneAll.slice(0, 15);
   for (const it of shownDone) {
-    doneList.appendChild(renderDoneHwRow(it, store, "取消勾选将移回 ## 待完成"));
+    doneList.appendChild(renderDoneHwRow(it, rowEntries, "取消勾选将移回 ## 待完成"));
   }
 
   if (doneAll.length > 15) {
@@ -244,159 +496,74 @@ export function renderHomeworkBoard(container, store, uiState, callbacks) {
   doneSec.appendChild(doneList);
   root.appendChild(doneSec);
 
+  bindHwRowActions(root, rowEntries, store);
   container.appendChild(root);
 }
 
-function renderDoneHwRow(it, store, checkboxTitle) {
-  const row = setKey(el("div", "sh-hw-row is-done"), `hw-done-${it.lineIndex}-${it.title}`);
-  const cb = document.createElement("input");
-  cb.type = "checkbox";
-  cb.className = "sh-checkbox";
+function renderDoneHwRow(it, rowEntries, checkboxTitle) {
+  const template = getHwDoneTemplate(Boolean(it.linkPath), Boolean(it.doneDate));
+  const row = template.cloneNode(true);
+  const rowKey = `hw-done-${it.lineIndex}-${it.title}`;
+  rowEntries.set(rowKey, { kind: "done", item: it });
+  row.setAttribute("data-key", rowKey);
+
+  const cb = row.firstElementChild;
   cb.checked = true;
   cb.title = checkboxTitle;
-  on(cb, "change", async (ev) => {
-    const liveCb = ev?.currentTarget || cb;
-    const liveRow = liveCb.closest?.(".sh-hw-row") || row;
-    liveRow.classList?.remove("is-done");
-    let ok = false;
-    try {
-      ok = await store.toggleHomework(it, false);
-    } catch (_) {
-      ok = false;
-    }
-    if (!ok) {
-      liveCb.checked = true;
-      liveRow.classList?.add("is-done");
-    }
-  });
-  row.appendChild(cb);
-
-  const info = el("div", "sh-item-main");
+  const info = cb.nextElementSibling;
+  const first = info.firstElementChild;
   if (it.linkPath) {
-    const tBtn = el("button", "sh-link-btn", `<strong>${escapeHtml(it.course)}</strong>｜${escapeHtml(it.title)}`);
-    tBtn.type = "button";
-    on(tBtn, "click", () => store.openFile(it.linkPath));
-    info.appendChild(tBtn);
+    const strong = first.firstElementChild;
+    strong.textContent = it.course || "";
+    strong.nextSibling.textContent = `｜${it.title || ""}`;
   } else {
-    info.appendChild(el("div", "sh-item-title", `${escapeHtml(it.course)}｜${escapeHtml(it.title)}`));
+    first.textContent = `${it.course || ""}｜${it.title || ""}`;
   }
   if (it.doneDate) {
-    info.appendChild(el("div", "sh-item-meta", `完成于 ${escapeHtml(it.doneDate)}`));
+    first.nextElementSibling.textContent = `完成于 ${it.doneDate}`;
   }
-  row.appendChild(info);
   return row;
 }
 
-function renderHwItem(hw, today, store) {
-  const left = hw.due ? diffDays(hw.due, today) : null;
-  const row = setKey(el("div", "sh-hw-row"), `hw-todo-${hw.lineIndex}-${hw.title}`);
+function renderHwItem(hw, daysFromToday, rowEntries) {
+  const left = daysFromToday(hw.due);
+  const { template, cache } = getHwTodoTemplate(Boolean(hw.note), Boolean(hw.due));
+  const row = template.cloneNode(true);
+  const rowKey = `hw-todo-${hw.lineIndex}-${hw.title}`;
+  rowEntries.set(rowKey, { kind: "todo", item: hw });
+  row.setAttribute("data-key", rowKey);
 
-  const cb = document.createElement("input");
-  cb.type = "checkbox";
-  cb.className = "sh-checkbox";
-  // 0ms 乐观勾选 + 失败回滚
-  on(cb, "change", async (ev) => {
-    const liveCb = ev?.currentTarget || cb;
-    const liveRow = liveCb.closest?.(".sh-hw-row") || row;
-    liveRow.classList?.add("is-done");
-    let ok = false;
-    try {
-      ok = await store.toggleHomework(hw, true);
-    } catch (_) {
-      ok = false;
-    }
-    if (!ok) {
-      liveCb.checked = !!hw.completed;
-      liveRow.classList?.remove("is-done");
-    }
-  });
-  row.appendChild(cb);
+  const info = row.firstElementChild.nextElementSibling;
+  const titleBtn = info.firstElementChild;
+  const strong = titleBtn.firstElementChild;
+  strong.textContent = hw.course || "";
+  strong.nextSibling.textContent = `｜${hw.title || ""}`;
 
-  const info = el("div", "sh-item-main");
-  const tBtn = el("button", "sh-link-btn", `<strong>${escapeHtml(hw.course)}</strong>｜${escapeHtml(hw.title)}`);
-  tBtn.type = "button";
-  on(tBtn, "click", () => store.openFile(hw.linkPath || "作业/00-作业索引.md"));
-  info.appendChild(tBtn);
-
+  let cursor = titleBtn.nextElementSibling;
   if (hw.note) {
-    const noteEl = el("div", "sh-item-meta");
-    appendRichNote(noteEl, hw.note, store);
-    info.appendChild(noteEl);
+    appendRichNote(cursor, hw.note);
+    cursor = cursor.nextElementSibling;
   }
 
-  const badges = el("div", "sh-badge-row");
+  const badges = cursor;
   if (hw.due) {
     const tone = left !== null && left <= 2 ? "cinnabar" : "ochre";
     const tag = left < 0 ? `逾期 ${-left} 天` : left === 0 ? "今日截止" : left === 1 ? "明日截止" : `剩 ${left} 天`;
-    badges.appendChild(el("span", `sh-pill sh-pill-${tone}`, `${hw.due} · ${tag}`));
+    badges.appendChild(newHwPill(cache, tone, `${hw.due} · ${tag}`));
   }
   for (const b of hw.badges) {
-    badges.appendChild(el("span", `sh-pill sh-pill-${b.tone}`, escapeHtml(b.label)));
+    badges.appendChild(newHwPill(cache, b.tone, String(b.label || "")));
   }
-  info.appendChild(badges);
-  row.appendChild(info);
 
-  const dateWrap = el("div", "sh-hw-date-wrap");
+  const dateWrap = info.nextElementSibling;
   const isUrgentDue = Boolean(hw.due && left !== null && left <= 2);
-  const dateChip = el(
-    "span",
-    `sh-date-chip${hw.due ? (isUrgentDue ? " is-urgent" : "") : " is-empty"}`
-  );
-  const chipLabel = hw.due ? hw.due.slice(5) : "设截止";
-  dateChip.innerHTML = `${ICONS.calendar(12)}<span class="sh-date-chip-text">${escapeHtml(chipLabel)}</span>`;
-
-  const dateInput = document.createElement("input");
-  dateInput.type = "date";
-  dateInput.className = "sh-date-native sh-date-inline";
+  const dateChip = dateWrap.firstElementChild;
+  dateChip.className = `sh-date-chip${hw.due ? (isUrgentDue ? " is-urgent" : "") : " is-empty"}`;
+  dateChip.firstElementChild.nextSibling.textContent = hw.due ? hw.due.slice(5) : "设截止";
+  const dateInput = dateChip.lastElementChild;
   dateInput.value = hw.due || "";
   dateInput.title = hw.due ? `修改截止日期（当前 ${hw.due}）` : "设置截止日期";
   dateInput.setAttribute("aria-label", hw.due ? `修改截止日期，当前 ${hw.due}` : "设置截止日期");
-  dateChip.appendChild(dateInput);
-  dateWrap.appendChild(dateChip);
-
-  let clearBtn = null;
-  if (hw.due) {
-    clearBtn = document.createElement("button");
-    clearBtn.type = "button";
-    clearBtn.className = "sh-date-clear";
-    clearBtn.title = "清空截止日期";
-    clearBtn.setAttribute("aria-label", "清空截止日期");
-    clearBtn.textContent = "×";
-    dateWrap.appendChild(clearBtn);
-  }
-
-  async function applyDue(nextDue, ev) {
-    const liveWrap = ev?.currentTarget?.closest?.(".sh-hw-date-wrap") || null;
-    const liveInput = liveWrap?.querySelector?.("input[type='date']") || dateInput;
-    const liveChip = liveWrap?.querySelector?.(".sh-date-chip") || dateChip;
-    const liveClear = liveWrap?.querySelector?.(".sh-date-clear") || clearBtn;
-    liveInput.disabled = true;
-    liveChip.classList?.add("is-disabled");
-    if (liveClear) liveClear.disabled = true;
-    let ok = false;
-    try {
-      ok = await store.updateHomeworkDue(hw, nextDue);
-    } catch (_) {
-      ok = false;
-    } finally {
-      if (!ok) liveInput.value = hw.due || "";
-      liveInput.disabled = false;
-      liveChip.classList?.remove("is-disabled");
-      if (liveClear) liveClear.disabled = false;
-    }
-  }
-
-  on(dateInput, "change", (ev) => {
-    const liveInput = ev?.currentTarget || dateInput;
-    applyDue(liveInput.value || "", ev);
-  });
-  if (clearBtn) {
-    on(clearBtn, "click", (ev) => {
-      applyDue("", ev);
-    });
-  }
-  row.appendChild(dateWrap);
-
   return row;
 }
 
