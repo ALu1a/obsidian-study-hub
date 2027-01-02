@@ -7,7 +7,9 @@ import {
   flipMove,
   updateTabIndicator,
   withViewTransition,
+  withScratch,
 } from "../src/domPatch.js";
+import { el } from "../src/views/shared.js";
 
 // 轻量迷你 DOM 实现，支持 insertBefore / remove / attributes / isEqualNode / activeElement
 class MiniNode {
@@ -299,6 +301,338 @@ test("P2 domPatch: focused checkbox still syncs checked state and delivers live 
       { liveIsFirst: true, checked: true },
       { liveIsFirst: true, checked: true },
     ]);
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test("PR4 domPatch: withScratch defers addEventListener on scratch nodes, binds newly inserted trees, and restores depth on throw", () => {
+  const parent = new MiniNode("div");
+  const hits = [];
+
+  // 1) Initial mount via withScratch: 0 addEventListener during build, bound on insert
+  let a1;
+  let b1;
+  let c1;
+  withScratch(() => {
+    a1 = setKey(new MiniNode("button"), "a");
+    on(a1, "click", () => hits.push("a@v1"));
+    b1 = setKey(new MiniNode("div"), "b");
+    c1 = new MiniNode("button");
+    on(c1, "click", () => hits.push("c@v1"));
+    b1.appendChild(c1);
+    assert.equal(a1.listenerAddCount, 0, "scratch node must not register native listener during build");
+    assert.equal(c1.listenerAddCount, 0, "nested scratch node must not register native listener during build");
+  });
+
+  patchChildren(parent, [a1, b1]);
+  assert.equal(a1.listenerAddCount, 1, "inserted scratch node must bind listener on insert");
+  assert.equal(c1.listenerAddCount, 1, "inserted nested scratch child must bind listener on insert");
+
+  // 2) Reused morph via withScratch: 0 addEventListener on discarded scratch nodes, live closures updated
+  let a2;
+  let b2;
+  let c2;
+  let d2;
+  withScratch(() => {
+    a2 = setKey(new MiniNode("button"), "a");
+    on(a2, "click", () => hits.push("a@v2"));
+    b2 = setKey(new MiniNode("div"), "b");
+    c2 = new MiniNode("button");
+    on(c2, "click", () => hits.push("c@v2"));
+    b2.appendChild(c2);
+    // Brand-new node d2 added on second frame
+    d2 = setKey(new MiniNode("button"), "d");
+    on(d2, "click", () => hits.push("d@v2"));
+  });
+
+  assert.equal(a2.listenerAddCount, 0);
+  assert.equal(c2.listenerAddCount, 0);
+  assert.equal(d2.listenerAddCount, 0);
+
+  patchChildren(parent, [a2, b2, d2]);
+  assert.equal(parent.children[0], a1);
+  assert.equal(a2.listenerAddCount, 0, "discarded scratch node a2 must never call addEventListener");
+  assert.equal(c2.listenerAddCount, 0, "discarded scratch node c2 must never call addEventListener");
+  assert.equal(a1.listenerAddCount, 1, "reused node a1 keeps single native listener");
+  assert.equal(c1.listenerAddCount, 1, "reused nested node c1 keeps single native listener");
+  assert.equal(d2.listenerAddCount, 1, "brand-new inserted node d2 binds listener");
+
+  a1.dispatch("click");
+  c1.dispatch("click");
+  d2.dispatch("click");
+  assert.deepEqual(hits, ["a@v2", "c@v2", "d@v2"]);
+
+  // 3) Handler removed on morph then re-added later: old handler must not fire, no duplicate listener
+  let a3;
+  withScratch(() => {
+    a3 = setKey(new MiniNode("button"), "a");
+  });
+  patchChildren(parent, [a3]);
+  a1.dispatch("click");
+  assert.deepEqual(hits, ["a@v2", "c@v2", "d@v2"], "cleared handler must not fire");
+
+  let a4;
+  withScratch(() => {
+    a4 = setKey(new MiniNode("button"), "a");
+    on(a4, "click", () => hits.push("a@v4"));
+  });
+  patchChildren(parent, [a4]);
+  assert.equal(a1.listenerAddCount, 1, "re-added handler reuses existing bound listener");
+  a1.dispatch("click");
+  assert.deepEqual(hits, ["a@v2", "c@v2", "d@v2", "a@v4"]);
+
+  // 4) Nested withScratch + exception still restores eager mode
+  assert.throws(() => {
+    withScratch(() => {
+      withScratch(() => {
+        throw new Error("boom");
+      });
+    });
+  }, /boom/);
+  const eager = new MiniNode("button");
+  on(eager, "click", () => {});
+  assert.equal(eager.listenerAddCount, 1, "eager binding restored after exception in nested withScratch");
+});
+
+test("PR4 domPatch: withScratch binds newly inserted nodes inside patchChildNodes (mixed text + elements)", () => {
+  const parent = new MiniNode("div");
+  const hits = [];
+
+  const mkText = (s) => ({ nodeType: 3, textContent: s, parentNode: null, remove() {} });
+  parent.replaceChild = (next, cur) => {
+    const idx = parent.childNodes.indexOf(cur);
+    if (idx !== -1) {
+      parent.childNodes[idx] = next;
+      next.parentNode = parent;
+      cur.parentNode = null;
+    }
+    const cIdx = parent.children.indexOf(cur);
+    if (cIdx !== -1) parent.children.splice(cIdx, 1, next);
+    else if (next.nodeType === 1) parent.children.push(next);
+  };
+
+  parent.appendChild(mkText("前缀 "));
+  const liveSpan = new MiniNode("span");
+  liveSpan.textContent = "初始";
+  parent.appendChild(liveSpan);
+
+  let nextWrapper;
+  let btn;
+  let appendedBtn;
+  withScratch(() => {
+    nextWrapper = new MiniNode("div");
+    nextWrapper.appendChild(mkText("前缀 "));
+    btn = new MiniNode("button");
+    btn.textContent = "替换";
+    on(btn, "click", () => hits.push("replaced"));
+    nextWrapper.appendChild(btn);
+    appendedBtn = new MiniNode("button");
+    appendedBtn.textContent = "新增";
+    on(appendedBtn, "click", () => hits.push("appended"));
+    nextWrapper.appendChild(appendedBtn);
+  });
+
+  // Morph parent against nextWrapper (mixed text nodes trigger patchChildNodes)
+  const host = new MiniNode("div");
+  host.appendChild(parent);
+  const nextHost = new MiniNode("div");
+  nextHost.appendChild(nextWrapper);
+  patchChildren(host, [nextWrapper]);
+
+  assert.equal(btn.listenerAddCount, 1, "replaced element in patchChildNodes binds listener");
+  assert.equal(appendedBtn.listenerAddCount, 1, "appended element in patchChildNodes binds listener");
+  btn.dispatch("click");
+  appendedBtn.dispatch("click");
+  assert.deepEqual(hits, ["replaced", "appended"]);
+});
+
+test("PR4 domPatch: withScratch binds handlers in patchChildren fallback path (no insertBefore)", () => {
+  const clicks = [];
+  const children = [];
+  const fallbackParent = {
+    empty() { children.length = 0; },
+    appendChild(n) { children.push(n); },
+  };
+  let btn;
+  withScratch(() => {
+    btn = new MiniNode("button");
+    on(btn, "click", () => clicks.push("ok"));
+    assert.equal(btn.listenerAddCount, 0);
+  });
+  patchChildren(fallbackParent, [btn]);
+  assert.equal(btn.listenerAddCount, 1);
+  btn.dispatch("click");
+  assert.deepEqual(clicks, ["ok"]);
+});
+
+test("PR4 domPatch: flipMove skips getBoundingClientRect when selector matches > 60 nodes (before or after mutate)", () => {
+  const prevWin = globalThis.window;
+  globalThis.window = { matchMedia: () => ({ matches: false }) };
+  try {
+    let rectReads = 0;
+    let animations = 0;
+    const mkKeyed = (k) => {
+      const n = setKey(new MiniNode("div"), k);
+      n.getBoundingClientRect = () => {
+        rectReads++;
+        return { left: 0, top: 0 };
+      };
+      n.animate = () => { animations++; };
+      return n;
+    };
+
+    // Case 1: 61 nodes before mutate -> immediate bailout
+    const list61 = Array.from({ length: 61 }, (_, i) => mkKeyed(`k${i}`));
+    const container61 = {
+      querySelectorAll: () => list61,
+    };
+    let mutated = false;
+    flipMove(container61, "[data-key]", () => { mutated = true; });
+    assert.equal(mutated, true);
+    assert.equal(rectReads, 0, "flipMove must skip all layout reads when > 60 nodes match");
+    assert.equal(animations, 0);
+
+    // Case 2: 2 nodes before mutate, expands to 61 after mutate -> skips post-mutate reads
+    let expanded = false;
+    const small = [mkKeyed("a"), mkKeyed("b")];
+    const containerExpand = {
+      querySelectorAll: () => (expanded ? list61 : small),
+    };
+    flipMove(containerExpand, "[data-key]", () => { expanded = true; });
+    assert.equal(expanded, true);
+    assert.equal(rectReads, 2, "must not read rects for > 60 post-mutate nodes");
+    assert.equal(animations, 0);
+
+    // Case 3: <= 60 nodes works normally
+    let moved = false;
+    const n1 = mkKeyed("x");
+    n1.getBoundingClientRect = () => {
+      rectReads++;
+      return { left: 0, top: moved ? 40 : 0 };
+    };
+    const containerSmall = { querySelectorAll: () => [n1] };
+    rectReads = 0;
+    flipMove(containerSmall, "[data-key]", () => { moved = true; });
+    assert.equal(rectReads, 2);
+    assert.equal(animations, 1);
+  } finally {
+    globalThis.window = prevWin;
+  }
+});
+
+test("PR4 domPatch: patchChildren handles reverse reorder, unkeyed+keyed mix, empty next/existing, and duplicate keys", () => {
+  const parent = new MiniNode("div");
+  const k = (id, tag = "div") => setKey(new MiniNode(tag), id);
+  const u = (txt, tag = "span") => { const n = new MiniNode(tag); n.textContent = txt; return n; };
+
+  // Reverse reorder of keyed items
+  const a = k("a"), b = k("b"), c = k("c");
+  patchChildren(parent, [a, b, c]);
+  patchChildren(parent, [k("c"), k("b"), k("a")]);
+  assert.deepEqual(parent.children, [c, b, a]);
+
+  // Empty next removes all
+  patchChildren(parent, []);
+  assert.equal(parent.children.length, 0);
+
+  // Empty existing inserts all
+  const x = k("x"), p1 = u("p1", "p"), d1 = u("d1", "div");
+  patchChildren(parent, [x, p1, d1]);
+  assert.deepEqual(parent.children, [x, p1, d1]);
+
+  // Mixed keyed + unkeyed reorder & drop
+  patchChildren(parent, [u("d1-new", "div"), k("x")]);
+  assert.deepEqual(parent.children, [d1, x]);
+  assert.equal(d1.textContent, "d1-new");
+  assert.equal(p1.parentNode, null);
+
+  // Duplicate keys in nextList keeps first reused and inserts second as fresh node
+  const xDup1 = k("x");
+  const xDup2 = k("x");
+  patchChildren(parent, [xDup1, xDup2]);
+  assert.equal(parent.children.length, 2);
+  assert.equal(parent.children[0], x);
+  assert.equal(parent.children[1], xDup2);
+});
+
+test("PR4 domPatch: syncHandlersTree skips recursing into SVG children while syncing SVG root handler", () => {
+  const parent = new MiniNode("div");
+  const hits = [];
+  let inEqualCheck = false;
+  let pathChildrenReadsOutsideEqual = 0;
+
+  const mkSvg = (version) => {
+    const svg = setKey(new MiniNode("svg"), "icon");
+    on(svg, "click", () => hits.push(`svg@v${version}`));
+    const path = new MiniNode("path");
+    const rawChildren = [];
+    Object.defineProperty(path, "children", {
+      get() {
+        if (!inEqualCheck) pathChildrenReadsOutsideEqual++;
+        return rawChildren;
+      },
+    });
+    const origEq = svg.isEqualNode.bind(svg);
+    svg.isEqualNode = (other) => {
+      inEqualCheck = true;
+      try {
+        return origEq(other);
+      } finally {
+        inEqualCheck = false;
+      }
+    };
+    svg.appendChild(path);
+    return svg;
+  };
+  const s1 = mkSvg(1);
+  patchChildren(parent, [s1]);
+  pathChildrenReadsOutsideEqual = 0;
+  const s2 = mkSvg(2);
+  patchChildren(parent, [s2]);
+  assert.equal(pathChildrenReadsOutsideEqual, 0, "syncHandlersTree must not descend into SVG children");
+  s1.dispatch("click");
+  assert.deepEqual(hits, ["svg@v2"]);
+});
+
+test("PR4 shared.el(): plain text uses textContent fast-path; HTML tags and entities use innerHTML", () => {
+  const prevDoc = globalThis.document;
+  const writes = [];
+  globalThis.document = {
+    createElement(tag) {
+      const rec = { tag, className: "", innerHTMLWrites: 0, textContentWrites: 0, _innerHTML: "", _text: "" };
+      writes.push(rec);
+      return {
+        get className() { return rec.className; },
+        set className(v) { rec.className = v; },
+        get innerHTML() { return rec._innerHTML; },
+        set innerHTML(v) { rec.innerHTMLWrites++; rec._innerHTML = v; },
+        get textContent() { return rec._text; },
+        set textContent(v) { rec.textContentWrites++; rec._text = v; },
+      };
+    },
+  };
+  try {
+    el("span", "sh-badge", "待分诊 3");
+    assert.equal(writes[0].textContentWrites, 1);
+    assert.equal(writes[0].innerHTMLWrites, 0);
+    assert.equal(writes[0]._text, "待分诊 3");
+
+    el("span", "sh-badge", "A > B");
+    assert.equal(writes[1].textContentWrites, 1);
+    assert.equal(writes[1].innerHTMLWrites, 0);
+
+    el("span", "sh-badge", "<b>粗体</b>");
+    assert.equal(writes[2].textContentWrites, 0);
+    assert.equal(writes[2].innerHTMLWrites, 1);
+
+    el("span", "sh-badge", "A &amp; B");
+    assert.equal(writes[3].textContentWrites, 0);
+    assert.equal(writes[3].innerHTMLWrites, 1);
+
+    el("div", "empty", "");
+    assert.equal(writes[4].textContentWrites, 0);
+    assert.equal(writes[4].innerHTMLWrites, 0);
   } finally {
     globalThis.document = prevDoc;
   }

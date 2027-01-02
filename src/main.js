@@ -3,7 +3,7 @@
 import { Plugin, ItemView, MarkdownRenderChild, MarkdownRenderer, Notice, Component } from "obsidian";
 import { ICONS } from "./icons.js";
 import { diffDays, todayYMD, getMockElapsedSec, computeKaoyanSummary } from "./core.js";
-import { patchChildren, flipMove, updateTabIndicator, withViewTransition, on } from "./domPatch.js";
+import { patchChildren, withScratch, updateTabIndicator, withViewTransition, on } from "./domPatch.js";
 import { StudyHubStore } from "./store.js";
 import { formatClock, matchFilter, unloadQuizComponent } from "./views/shared.js";
 import { renderCommandCenter } from "./views/CommandCenter.js";
@@ -49,6 +49,8 @@ class StudyHubShell {
     this._navEl = null;
     this._tabNodes = new Map();
     this._tabIndicatorEl = null;
+    this._lastIndicatorTab = null;
+    this._lastIndicatorWidth = -1;
     this._actionsEl = null;
     this._lastActionSig = "";
     this._renderedTab = null;
@@ -322,10 +324,21 @@ class StudyHubShell {
     this._undoHost.appendChild(undoBar);
   }
 
-  _syncTabIndicator() {
+  _syncTabIndicator(force = false) {
     const activeEntry = this._tabNodes?.get(this.activeTab);
     if (!activeEntry || !this._navEl || !this._tabIndicatorEl) return;
+    if (
+      !force &&
+      this._lastIndicatorTab === this.activeTab &&
+      this._lastIndicatorWidth === this.containerWidth
+    ) {
+      return;
+    }
     updateTabIndicator(this._navEl, this._tabIndicatorEl, activeEntry.btn);
+    if (this._tabIndicatorEl.style.opacity === "1") {
+      this._lastIndicatorTab = this.activeTab;
+      this._lastIndicatorWidth = this.containerWidth;
+    }
   }
 
   _renderTopbarActions(kySummary) {
@@ -455,6 +468,7 @@ class StudyHubShell {
     const kySummary = computeKaoyanSummary(this.store.state.kaoyanState, this.store.state.today);
     const kyRedCount = kySummary ? kySummary.repairQueue.redCount : 0;
 
+    let indicatorDirty = isTabSwitch;
     for (const t of TABS) {
       const entry = this._tabNodes.get(t.id);
       if (!entry) continue;
@@ -475,17 +489,24 @@ class StudyHubShell {
 
       if (countVal > 0) {
         const nextTxt = String(countVal);
-        if (entry.countSpan.textContent !== nextTxt) entry.countSpan.textContent = nextTxt;
+        if (entry.countSpan.textContent !== nextTxt) {
+          entry.countSpan.textContent = nextTxt;
+          indicatorDirty = true;
+        }
         entry.countSpan.classList.toggle("is-alert", isAlert);
-        entry.countSpan.style.display = "";
-      } else {
+        if (entry.countSpan.style.display !== "") {
+          entry.countSpan.style.display = "";
+          indicatorDirty = true;
+        }
+      } else if (entry.countSpan.style.display !== "none") {
         entry.countSpan.style.display = "none";
+        indicatorDirty = true;
       }
     }
 
     this._renderTopbarActions(kySummary);
 
-    // 2. 主体更新分流：同 Tab 走 Keyed DOM Morph + FLIP（零销毁、保焦点与滚动）；跨 Tab 走渐进 View Transition
+    // 2. 主体更新分流：同 Tab 走 Keyed DOM Morph（零销毁、保焦点与滚动、无全局 FLIP 布局抖动）；跨 Tab 走渐进 View Transition
     const callbacks = {
       switchTab: (tabId, subState) => this.switchTab(tabId, subState),
       rerender: () => this.render(),
@@ -500,10 +521,8 @@ class StudyHubShell {
 
     if (canMorph) {
       const scratch = document.createElement("div");
-      this._renderActiveViewInto(scratch, callbacks);
-      flipMove(this._bodyEl, "[data-key]", () => {
-        patchChildren(this._bodyEl, Array.from(scratch.children));
-      });
+      withScratch(() => this._renderActiveViewInto(scratch, callbacks));
+      patchChildren(this._bodyEl, scratch.children);
     } else {
       const swapView = () => {
         this._bodyEl.empty();
@@ -521,11 +540,20 @@ class StudyHubShell {
     }
 
     this._switchingTab = false;
-    this._syncTabIndicator();
-    if (typeof requestAnimationFrame === "function") {
-      requestAnimationFrame(() => {
-        if (!this._destroyed) this._syncTabIndicator();
-      });
+    if (indicatorDirty) {
+      this._lastIndicatorTab = null;
+    }
+    const needsIndicatorSync =
+      indicatorDirty ||
+      this._lastIndicatorTab !== this.activeTab ||
+      this._lastIndicatorWidth !== this.containerWidth;
+    if (needsIndicatorSync) {
+      this._syncTabIndicator(true);
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => {
+          if (!this._destroyed) this._syncTabIndicator(true);
+        });
+      }
     }
 
     if (this._scrollTabIntoViewPending) {

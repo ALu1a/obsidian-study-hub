@@ -632,3 +632,58 @@ test("P2: shell keeps the same topbar, navigation, and tab nodes across render a
   assert.equal(kaoyanEntry.btn.classList.contains("is-active"), true);
   shell.destroy();
 });
+
+test("PR4: _syncTabIndicator skips redundant offset reads when tab, width, and badge counts are unchanged", async (t) => {
+  const { plugin } = createLoadedPlugin(t);
+  await plugin.onload();
+  plugin.store.refresh = async () => true;
+  const { shell } = await mountTestShell(plugin, "command-center");
+
+  let offsetReads = 0;
+  for (const { btn } of shell._tabNodes.values()) {
+    Object.defineProperty(btn, "offsetLeft", {
+      get() { offsetReads++; return 24; },
+      configurable: true,
+    });
+    Object.defineProperty(btn, "offsetWidth", {
+      get() { offsetReads++; return 80; },
+      configurable: true,
+    });
+  }
+
+  // Initial sync after mount reads layout once
+  shell._lastIndicatorTab = null;
+  offsetReads = 0;
+  shell.render();
+  assert.ok(offsetReads > 0, "first render after invalidation must measure active tab");
+
+  // Repeated same-tab render with unchanged width and badge counts -> 0 reads
+  offsetReads = 0;
+  shell.render();
+  shell.render();
+  assert.equal(offsetReads, 0, "redundant same-tab renders must skip offsetLeft/offsetWidth reads");
+
+  // Badge count change triggers re-sync
+  plugin.store.state.opportunities = [{ id: "o1", status: "inbox" }];
+  offsetReads = 0;
+  shell.render();
+  assert.ok(offsetReads > 0, "badge count change must re-sync tab indicator");
+
+  // Tab switch triggers re-sync
+  offsetReads = 0;
+  shell.switchTab("kaoyan");
+  assert.ok(offsetReads > 0, "tab switch must re-sync tab indicator");
+
+  // Next render on new tab with no changes -> 0 reads again
+  offsetReads = 0;
+  shell.render();
+  assert.equal(offsetReads, 0, "steady-state render after tab switch must skip layout reads");
+
+  // Width change triggers re-sync
+  shell.containerWidth = 500;
+  offsetReads = 0;
+  shell._syncTabIndicator();
+  assert.ok(offsetReads > 0, "container width change must re-sync tab indicator");
+
+  shell.destroy();
+});

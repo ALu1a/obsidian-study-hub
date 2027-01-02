@@ -15,7 +15,14 @@ export const OPP_STATUS_TABS = [
 export function el(tag, cls = "", html = "") {
   const node = document.createElement(tag);
   if (cls) node.className = cls;
-  if (html) node.innerHTML = html;
+  if (html) {
+    const str = typeof html === "string" ? html : String(html);
+    if (str.indexOf("<") === -1 && str.indexOf("&") === -1) {
+      node.textContent = str;
+    } else {
+      node.innerHTML = str;
+    }
+  }
   return node;
 }
 

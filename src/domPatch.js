@@ -31,15 +31,28 @@ function getKey(node) {
   return "";
 }
 
+let _scratchDepth = 0;
+
 /**
- * 托管事件绑定：在节点复用（morph）时仅替换 __shEv 回调引用，避免旧闭包残留与重复监听
- * 同时保持底层真实 addEventListener 注册，100% 兼容单测 FakeDOM 的 dispatch/trigger
+ * 暂存构建上下文：在 scratch DOM 构建期间仅记录 __shEv 回调而不注册原生 addEventListener，
+ * 避免对随后丢弃的临时节点产生无谓的监听器绑定与销毁开销；节点真正插入实时 DOM 时再补绑。
  */
-export function on(node, type, handler) {
-  if (!node || !type || typeof handler !== "function") return node;
-  if (!node.__shEv) node.__shEv = Object.create(null);
+export function withScratch(fn) {
+  _scratchDepth++;
+  try {
+    return fn();
+  } finally {
+    _scratchDepth--;
+  }
+}
+
+function isSvgTag(el) {
+  const tag = el.tagName;
+  return tag === "SVG" || tag === "svg";
+}
+
+function bindHandler(node, type) {
   if (!node.__shEvBound) node.__shEvBound = Object.create(null);
-  node.__shEv[type] = handler;
   if (!node.__shEvBound[type] && typeof node.addEventListener === "function") {
     node.__shEvBound[type] = true;
     node.addEventListener(type, (ev) => {
@@ -47,36 +60,68 @@ export function on(node, type, handler) {
       if (typeof fn === "function") return fn.call(node, ev);
     });
   }
+}
+
+function bindHandlersTree(el) {
+  if (!el || el.nodeType !== 1) return;
+  if (el.__shHasEv && el.__shEv) {
+    const ev = el.__shEv;
+    for (const type in ev) {
+      bindHandler(el, type);
+    }
+  }
+  if (isSvgTag(el)) return;
+  const ch = el.children;
+  if (!ch || ch.length === 0) return;
+  for (let i = 0; i < ch.length; i++) {
+    bindHandlersTree(ch[i]);
+  }
+}
+
+/**
+ * 托管事件绑定：在节点复用（morph）时仅替换 __shEv 回调引用，避免旧闭包残留与重复监听
+ * 在 withScratch 上下文内延迟原生 addEventListener 绑定，上下文外保持即时绑定以兼容单测 FakeDOM
+ */
+export function on(node, type, handler) {
+  if (!node || !type || typeof handler !== "function") return node;
+  if (!node.__shEv) node.__shEv = Object.create(null);
+  node.__shEv[type] = handler;
+  node.__shHasEv = true;
+  if (_scratchDepth === 0) {
+    bindHandler(node, type);
+  }
   return node;
 }
 
 function syncHandlers(fromEl, toEl) {
   const nextEv = toEl.__shEv;
+  const prevEv = fromEl.__shEv;
+  if (!nextEv && !prevEv) return;
   if (nextEv) {
     if (!fromEl.__shEv) fromEl.__shEv = Object.create(null);
-    if (!fromEl.__shEvBound) fromEl.__shEvBound = Object.create(null);
-    for (const type of Object.keys(nextEv)) {
-      fromEl.__shEv[type] = nextEv[type];
-      if (!fromEl.__shEvBound[type] && typeof fromEl.addEventListener === "function") {
-        fromEl.__shEvBound[type] = true;
-        fromEl.addEventListener(type, (ev) => {
-          const fn = fromEl.__shEv?.[type];
-          if (typeof fn === "function") return fn.call(fromEl, ev);
-        });
+    const curEv = fromEl.__shEv;
+    fromEl.__shHasEv = true;
+    for (const type in nextEv) {
+      curEv[type] = nextEv[type];
+      bindHandler(fromEl, type);
+    }
+    if (prevEv) {
+      for (const oldType in curEv) {
+        if (!(oldType in nextEv)) delete curEv[oldType];
       }
     }
-    for (const oldType of Object.keys(fromEl.__shEv)) {
-      if (!(oldType in nextEv)) delete fromEl.__shEv[oldType];
+  } else {
+    for (const oldType in prevEv) {
+      delete prevEv[oldType];
     }
-  } else if (fromEl.__shEv) {
-    for (const oldType of Object.keys(fromEl.__shEv)) {
-      delete fromEl.__shEv[oldType];
-    }
+    fromEl.__shEv = null;
+    fromEl.__shHasEv = false;
   }
 }
 
 function syncHandlersTree(fromEl, toEl) {
   syncHandlers(fromEl, toEl);
+  if (isSvgTag(fromEl)) return;
   const fCh = fromEl.children;
   const tCh = toEl.children;
   if (!fCh || !tCh || fCh.length !== tCh.length) return;
@@ -149,29 +194,45 @@ export function patchChildren(parentEl, nextNodes) {
   // 轻量测试桩无 insertBefore 时降级为整批替换
   if (typeof parentEl.insertBefore !== "function") {
     if (typeof parentEl.empty === "function") parentEl.empty();
-    for (const n of nextList) parentEl.appendChild(n);
+    for (let i = 0; i < nextList.length; i++) {
+      const n = nextList[i];
+      bindHandlersTree(n);
+      parentEl.appendChild(n);
+    }
     return;
   }
 
-  const existingChildren = Array.from(parentEl.children || []);
-  const existingByKey = new Map();
-  const unkeyedPool = [];
-  for (const ch of existingChildren) {
-    const k = getKey(ch);
-    if (k) existingByKey.set(k, ch);
-    else unkeyedPool.push(ch);
+  const existingChildren = parentEl.children;
+  const existingLen = existingChildren ? existingChildren.length : 0;
+  let existingByKey = null;
+  let unkeyedPool = null;
+  if (existingLen > 0) {
+    for (let i = 0; i < existingLen; i++) {
+      const ch = existingChildren[i];
+      const k = getKey(ch);
+      if (k) {
+        if (!existingByKey) existingByKey = new Map();
+        existingByKey.set(k, ch);
+      } else {
+        if (!unkeyedPool) unkeyedPool = [];
+        unkeyedPool.push(ch);
+      }
+    }
   }
 
   let unkeyedIdx = 0;
   let cursor = parentEl.firstElementChild || null;
 
-  for (const nextEl of nextList) {
+  for (let i = 0; i < nextList.length; i++) {
+    const nextEl = nextList[i];
     const key = getKey(nextEl);
     let match = null;
     if (key) {
-      match = existingByKey.get(key) || null;
-      if (match) existingByKey.delete(key);
-    } else {
+      if (existingByKey) {
+        match = existingByKey.get(key) || null;
+        if (match) existingByKey.delete(key);
+      }
+    } else if (unkeyedPool) {
       while (unkeyedIdx < unkeyedPool.length) {
         const cand = unkeyedPool[unkeyedIdx++];
         if (!getKey(cand) && cand.tagName === nextEl.tagName) {
@@ -188,19 +249,16 @@ export function patchChildren(parentEl, nextNodes) {
       morphElement(match, nextEl);
       cursor = match.nextElementSibling;
     } else {
+      bindHandlersTree(nextEl);
       parentEl.insertBefore(nextEl, cursor);
     }
   }
 
-  // 移除未复用的残留旧节点
-  const kept = new Set();
-  let walk = parentEl.firstElementChild;
-  for (let i = 0; i < nextList.length && walk; i++) {
-    kept.add(walk);
-    walk = walk.nextElementSibling;
-  }
-  for (const stale of Array.from(parentEl.children || [])) {
-    if (!kept.has(stale)) stale.remove();
+  // 移除未复用的残留旧节点（loop 不变量：cursor 及其后所有兄弟节点均未复用）
+  while (cursor) {
+    const next = cursor.nextElementSibling;
+    cursor.remove();
+    cursor = next;
   }
 }
 
@@ -224,16 +282,22 @@ export function morphElement(fromEl, toEl) {
     return;
   }
 
-  // 同步属性（避免对未变更属性写入）
-  const toAttrs = Array.from(toEl.attributes || []);
-  for (const { name, value } of toAttrs) {
-    if (fromEl.getAttribute(name) !== value) {
-      fromEl.setAttribute(name, value);
+  // 同步属性（避免对未变更属性写入与数组分配；反向删除兼容 live NamedNodeMap）
+  const toAttrs = toEl.attributes;
+  const toLen = toAttrs ? toAttrs.length : 0;
+  for (let i = 0; i < toLen; i++) {
+    const attr = toAttrs[i];
+    if (fromEl.getAttribute(attr.name) !== attr.value) {
+      fromEl.setAttribute(attr.name, attr.value);
     }
   }
-  for (const { name } of Array.from(fromEl.attributes || [])) {
-    if (!toEl.hasAttribute(name)) {
-      fromEl.removeAttribute(name);
+  const fromAttrs = fromEl.attributes;
+  if (fromAttrs && fromAttrs.length > 0) {
+    for (let i = fromAttrs.length - 1; i >= 0; i--) {
+      const name = fromAttrs[i].name;
+      if (!toEl.hasAttribute(name)) {
+        fromEl.removeAttribute(name);
+      }
     }
   }
 
@@ -246,47 +310,56 @@ export function morphElement(fromEl, toEl) {
       fromEl.textContent = toEl.textContent;
     }
   } else if (hasNonEmptyTextNodes(fromEl) || hasNonEmptyTextNodes(toEl)) {
-    patchChildNodes(fromEl, Array.from(toEl.childNodes || []));
+    patchChildNodes(fromEl, toEl.childNodes);
   } else {
-    patchChildren(fromEl, Array.from(toEl.children || []));
+    patchChildren(fromEl, toEl.children);
   }
 
   syncLiveProps(fromEl, toEl, false);
 }
 
 function hasNonEmptyTextNodes(el) {
-  for (const n of Array.from(el.childNodes || [])) {
+  const cn = el.childNodes;
+  if (!cn || cn.length === 0) return false;
+  for (let i = 0; i < cn.length; i++) {
+    const n = cn[i];
     if (n.nodeType === 3 && n.textContent && n.textContent.trim().length > 0) return true;
   }
   return false;
 }
 
 function patchChildNodes(parentEl, nextNodes) {
-  const curNodes = Array.from(parentEl.childNodes || []);
-  const max = Math.max(curNodes.length, nextNodes.length);
+  const nextList = Array.from(nextNodes || []);
+  const curLen = parentEl.childNodes ? parentEl.childNodes.length : 0;
+  const max = Math.max(curLen, nextList.length);
   for (let i = 0; i < max; i++) {
     const cur = parentEl.childNodes[i];
-    const next = nextNodes[i];
+    const next = nextList[i];
     if (!next) {
-      while (parentEl.childNodes.length > nextNodes.length) {
+      while (parentEl.childNodes.length > nextList.length) {
         parentEl.lastChild?.remove();
       }
       break;
     }
     if (!cur) {
+      if (next.nodeType === 1) bindHandlersTree(next);
       parentEl.appendChild(next);
     } else if (cur.nodeType === 3 && next.nodeType === 3) {
       if (cur.textContent !== next.textContent) cur.textContent = next.textContent;
     } else if (cur.nodeType === 1 && next.nodeType === 1 && cur.tagName === next.tagName && getKey(cur) === getKey(next)) {
       morphElement(cur, next);
     } else {
+      if (next.nodeType === 1) bindHandlersTree(next);
       parentEl.replaceChild(next, cur);
     }
   }
 }
 
+const FLIP_MAX_NODES = 60;
+
 /**
  * 原生 FLIP 列表滑位（约 25 行，纯 GPU transform 驱动，180ms 强减速曲线）
+ * 超过 60 个匹配节点时直接跳过测量，避免在大列表上触发同步布局风暴
  */
 export function flipMove(containerEl, selector, mutateFn, { duration = 180 } = {}) {
   if (!containerEl || prefersReducedMotion() || typeof containerEl.querySelectorAll !== "function") {
@@ -294,8 +367,15 @@ export function flipMove(containerEl, selector, mutateFn, { duration = 180 } = {
     return;
   }
 
+  const beforeNodes = containerEl.querySelectorAll(selector);
+  if (!beforeNodes || beforeNodes.length === 0 || beforeNodes.length > FLIP_MAX_NODES) {
+    mutateFn();
+    return;
+  }
+
   const firstRects = new Map();
-  for (const node of containerEl.querySelectorAll(selector)) {
+  for (let i = 0; i < beforeNodes.length; i++) {
+    const node = beforeNodes[i];
     const k = getKey(node);
     if (k && typeof node.getBoundingClientRect === "function") {
       firstRects.set(k, node.getBoundingClientRect());
@@ -305,7 +385,10 @@ export function flipMove(containerEl, selector, mutateFn, { duration = 180 } = {
   mutateFn();
 
   if (!firstRects.size) return;
-  for (const node of containerEl.querySelectorAll(selector)) {
+  const afterNodes = containerEl.querySelectorAll(selector);
+  if (!afterNodes || afterNodes.length === 0 || afterNodes.length > FLIP_MAX_NODES) return;
+  for (let i = 0; i < afterNodes.length; i++) {
+    const node = afterNodes[i];
     const k = getKey(node);
     const prev = k ? firstRects.get(k) : null;
     if (!prev || typeof node.getBoundingClientRect !== "function" || typeof node.animate !== "function") continue;

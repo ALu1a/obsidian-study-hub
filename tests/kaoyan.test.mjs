@@ -689,7 +689,7 @@ test("Kaoyan regressions: paper_marks draft survives rerender, copy uses live dr
     return true;
   };
   try {
-    const copyBtn = kyEl2.querySelectorAll("button").find(b => (b.innerHTML || "").includes("复制上下文"));
+    const copyBtn = kyEl2.querySelectorAll("button").find(b => (b.textContent || b.innerHTML || "").includes("复制上下文"));
     assert.ok(copyBtn);
     copyBtn.dispatch("click");
     assert.match(copiedText, /2\.4× 泰勒余项阶数错/);
