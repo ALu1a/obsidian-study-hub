@@ -111,12 +111,12 @@ globalThis.document = {
   createElement: (tag) => createMockElement(tag),
 };
 
-const { buildCalendarEvents } = await import("../src/core.js");
+const { buildCalendarEvents, normalizeKaoyanState } = await import("../src/core.js");
 const { renderReviewDeck } = await import("../src/views/ReviewDeck.js");
 const { renderCommandCenter } = await import("../src/views/CommandCenter.js");
 const { default: StudyHubPlugin } = await import("../src/main.js");
 
-function makeStore({ courses = [], homeworks = [], opportunities = [], today = "2026-06-15" } = {}) {
+function makeStore({ courses = [], homeworks = [], opportunities = [], today = "2026-06-15", kaoyanState = null } = {}) {
   return {
     state: {
       loaded: true,
@@ -128,6 +128,7 @@ function makeStore({ courses = [], homeworks = [], opportunities = [], today = "
       preferences: { weekly_hours_cap: 6 },
       studyProgress: { mockRuns: [], questions: {} },
       mockTimer: { active: false },
+      kaoyanState,
     },
     getActiveWeeklyHours: () => 0,
     getMockMeta: async () => ({}),
@@ -317,4 +318,65 @@ test("Issue #17: renderAgendaTimeline guards against non-date strings without re
   assert.match(html, /日期待核/);
   assert.match(html, /06-16/);
   assert.match(html, /明天/);
+});
+
+// ============================================================================
+// Issue #64: 非法作业截止日期不计入 CommandCenter 3 天内紧急作业 KPI，但时间线保留“日期待核”
+// ============================================================================
+
+test("Issue #64: invalid homework due dates are excluded from 3-day urgent KPI in normal and kaoyan primary modes", () => {
+  const sampleKaoyan = normalizeKaoyanState({
+    schema_version: 1,
+    enabled: true,
+    title: "28 考研测试",
+    exam_date: "2027-12-19",
+    current_week: {
+      week_id: "W01",
+      week_num: 1,
+      mode: "full",
+      label: "起步周",
+      checklist: [],
+    },
+    syllabus: [],
+  });
+
+  const invalidOnlyHws = [
+    { id: "hw-inv-cal", completed: false, due: "2026-02-30", course: "高数", title: "非法日历日", badges: [] },
+    { id: "hw-inv-long", completed: false, due: "长期", course: "通识", title: "滚动提交", badges: [] },
+  ];
+  const withValidUrgentHws = [
+    ...invalidOnlyHws,
+    { id: "hw-ok-urgent", completed: false, due: "2026-06-17", course: "线代", title: "两天后截止", badges: [] },
+  ];
+
+  // 1. 常规模式
+  const normalInvalidEl = createMockElement("div");
+  renderCommandCenter(normalInvalidEl, makeStore({ homeworks: invalidOnlyHws }), { calLayout: "compact", calMode: "all" }, noopCallbacks);
+  const normalHwKpi1 = normalInvalidEl.querySelectorAll(".sh-kpi")[1];
+  assert.doesNotMatch(normalHwKpi1.innerHTML, /3 日内截止/);
+  assert.match(normalHwKpi1.innerHTML, /暂无 3 日内紧急项/);
+  assert.equal(normalHwKpi1.classList.contains("sh-tone-ochre"), false);
+  assert.match(collectMarkup(normalInvalidEl.querySelector(".sh-agenda")), /日期待核/);
+
+  const normalValidEl = createMockElement("div");
+  renderCommandCenter(normalValidEl, makeStore({ homeworks: withValidUrgentHws }), { calLayout: "compact", calMode: "all" }, noopCallbacks);
+  const normalHwKpi2 = normalValidEl.querySelectorAll(".sh-kpi")[1];
+  assert.match(normalHwKpi2.innerHTML, /1 项 3 日内截止/);
+  assert.equal(normalHwKpi2.classList.contains("sh-tone-ochre"), true);
+  assert.match(collectMarkup(normalValidEl.querySelector(".sh-agenda")), /日期待核/);
+
+  // 2. 考研主模式
+  const kyInvalidEl = createMockElement("div");
+  renderCommandCenter(kyInvalidEl, makeStore({ homeworks: invalidOnlyHws, kaoyanState: sampleKaoyan }), { calLayout: "compact", calMode: "all" }, noopCallbacks);
+  const kyGuardKpi1 = kyInvalidEl.querySelectorAll(".sh-kpi")[2];
+  assert.doesNotMatch(kyGuardKpi1.innerHTML, /3 日内截止/);
+  assert.equal(kyGuardKpi1.classList.contains("sh-tone-ochre"), false);
+  assert.match(collectMarkup(kyInvalidEl.querySelector(".sh-agenda")), /日期待核/);
+
+  const kyValidEl = createMockElement("div");
+  renderCommandCenter(kyValidEl, makeStore({ homeworks: withValidUrgentHws, kaoyanState: sampleKaoyan }), { calLayout: "compact", calMode: "all" }, noopCallbacks);
+  const kyGuardKpi2 = kyValidEl.querySelectorAll(".sh-kpi")[2];
+  assert.match(kyGuardKpi2.innerHTML, /1 项 3 日内截止/);
+  assert.equal(kyGuardKpi2.classList.contains("sh-tone-ochre"), true);
+  assert.match(collectMarkup(kyValidEl.querySelector(".sh-agenda")), /日期待核/);
 });

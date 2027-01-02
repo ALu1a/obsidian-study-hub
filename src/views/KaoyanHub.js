@@ -127,7 +127,10 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
   let marksSaving = false;
 
   const getLiveMarksControls = (ev) => {
-    const wrap = ev?.currentTarget?.closest?.(".sh-ky-marks-row") || null;
+    const wrap =
+      ev?.currentTarget?.closest?.(".sh-ky-marks-row") ||
+      ev?.currentTarget?.closest?.(".sh-ky-hero")?.querySelector?.(".sh-ky-marks-row") ||
+      null;
     return {
       input: wrap?.querySelector?.("input") || marksIn,
       saveBtn: wrap?.querySelector?.("[data-role='ky-marks-save']") || saveMarksBtn,
@@ -142,8 +145,8 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
     saveBtn.classList.toggle("sh-btn-ghost", !isDirty);
   };
 
-  const saveMarks = async (ev) => {
-    const { input } = getLiveMarksControls(ev);
+  const saveMarks = async (ev, inputOverride = null) => {
+    const input = inputOverride || getLiveMarksControls(ev).input;
     if (!input || marksSaving) return false;
     const val = String(input.value || "").trim().slice(0, 200);
     if (val === basePaperMarks) {
@@ -158,6 +161,7 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
       if (ok) {
         uiState.kyMarksDraft = null;
         uiState.kyMarksEditing = false;
+        callbacks.rerender();
       }
       return ok;
     } finally {
@@ -177,7 +181,7 @@ export function renderKaoyanHub(container, store, uiState, callbacks) {
     const ctxText = buildKaoyanContextText(stateForCopy, today);
     copyTextSafe(ctxText, store);
     if (liveMarks !== basePaperMarks && liveInput) {
-      saveMarks(ev);
+      saveMarks(ev, liveInput);
     }
   };
 

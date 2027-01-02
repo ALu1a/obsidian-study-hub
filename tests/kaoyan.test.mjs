@@ -129,6 +129,17 @@ function createMockElement(tagName) {
     querySelector(selector) {
       return node.querySelectorAll(selector)[0] || null;
     },
+    closest(selector) {
+      const wantClass = selector.startsWith(".") ? selector.slice(1) : null;
+      let cur = node;
+      while (cur) {
+        if (wantClass ? cur.classList.contains(wantClass) : cur.tagName === selector.toUpperCase()) {
+          return cur;
+        }
+        cur = cur.parent || null;
+      }
+      return null;
+    },
   };
   return node;
 }
@@ -849,4 +860,129 @@ test("KaoyanHub lazy/batched point rows: delegated micro-actions and deferred re
   const dueAcc = openEl.querySelectorAll(".sh-ky-accordion")[1];
   assert.equal(dueAcc.open, true);
   assert.match(dueAcc.querySelector(".sh-ky-points").innerHTML, /变限积分极限与洛必达适用条件/);
+});
+
+test("#62 KaoyanHub copy context saves the exact live DOM input value when stale closure input differs", () => {
+  const basePaperMarks = SAMPLE_STATE.current_week.paper_marks;
+  const savedMarksCalls = [];
+  let copiedText = "";
+  const store = makeViewStore({
+    saveKaoyanPaperMarks: async (val) => {
+      savedMarksCalls.push(val);
+      return true;
+    },
+  });
+  const callbacks = { switchTab: () => {}, rerender: () => {}, toggleCloze: () => {}, startQuiz: () => {} };
+
+  const origExec = globalThis.document.execCommand;
+  globalThis.document.execCommand = () => {
+    const ta = globalThis.document.body.children[globalThis.document.body.children.length - 1];
+    copiedText = ta.value;
+    return true;
+  };
+
+  try {
+    // Case A: 旧闭包 marksIn 为中间旧值，活 DOM input 已改为新值
+    const uiA = { kyMarksEditing: true, kyMarksDraft: { weekId: SAMPLE_STATE.current_week.week_id, base: basePaperMarks, value: "旧闭包值" } };
+    const elA = createMockElement("div");
+    renderKaoyanHub(elA, store, uiA, callbacks);
+    const marksRowA = elA.querySelector(".sh-ky-marks-row");
+    const staleInA = marksRowA.querySelector("input");
+    const freshInA = createMockElement("input");
+    freshInA.type = "text";
+    freshInA.value = "活DOM新值 3.1×";
+    const idxA = marksRowA.children.indexOf(staleInA);
+    freshInA.parent = marksRowA;
+    marksRowA.children[idxA] = freshInA;
+    const copyBtnA = elA.querySelectorAll("button").find(b => (b.innerHTML || "").includes("复制上下文"));
+    assert.ok(copyBtnA);
+    assert.ok(copyBtnA.closest(".sh-ky-hero"));
+    copyBtnA.dispatch("click", { currentTarget: copyBtnA });
+    assert.match(copiedText, /活DOM新值 3\.1×/);
+    assert.deepEqual(savedMarksCalls, ["活DOM新值 3.1×"]);
+
+    // Case B: 旧闭包 marksIn 等于 basePaperMarks，活 DOM input 已改为另一值
+    const uiB = { kyMarksEditing: true };
+    const elB = createMockElement("div");
+    renderKaoyanHub(elB, store, uiB, callbacks);
+    const marksRowB = elB.querySelector(".sh-ky-marks-row");
+    const staleInB = marksRowB.querySelector("input");
+    assert.equal(staleInB.value, basePaperMarks);
+    const freshInB = createMockElement("input");
+    freshInB.type = "text";
+    freshInB.value = "活DOM新值 3.2×";
+    const idxB = marksRowB.children.indexOf(staleInB);
+    freshInB.parent = marksRowB;
+    marksRowB.children[idxB] = freshInB;
+    const copyBtnB = elB.querySelectorAll("button").find(b => (b.innerHTML || "").includes("复制上下文"));
+    copyBtnB.dispatch("click", { currentTarget: copyBtnB });
+    assert.match(copiedText, /活DOM新值 3\.2×/);
+    assert.deepEqual(savedMarksCalls, ["活DOM新值 3.1×", "活DOM新值 3.2×"]);
+
+    // Case C: 旧闭包 marksIn 为脏值，活 DOM input 等于 basePaperMarks（不应误存旧值）
+    const uiC = { kyMarksEditing: true, kyMarksDraft: { weekId: SAMPLE_STATE.current_week.week_id, base: basePaperMarks, value: "不应保存的旧脏值" } };
+    const elC = createMockElement("div");
+    renderKaoyanHub(elC, store, uiC, callbacks);
+    const marksRowC = elC.querySelector(".sh-ky-marks-row");
+    const staleInC = marksRowC.querySelector("input");
+    const freshInC = createMockElement("input");
+    freshInC.type = "text";
+    freshInC.value = basePaperMarks;
+    const idxC = marksRowC.children.indexOf(staleInC);
+    freshInC.parent = marksRowC;
+    marksRowC.children[idxC] = freshInC;
+    const copyBtnC = elC.querySelectorAll("button").find(b => (b.innerHTML || "").includes("复制上下文"));
+    copyBtnC.dispatch("click", { currentTarget: copyBtnC });
+    assert.ok(copiedText.includes(basePaperMarks));
+    assert.doesNotMatch(copiedText, /不应保存的旧脏值/);
+    assert.deepEqual(savedMarksCalls, ["活DOM新值 3.1×", "活DOM新值 3.2×"]);
+  } finally {
+    globalThis.document.execCommand = origExec;
+  }
+});
+
+test("#63 KaoyanHub exits paper_marks editing mode after save succeeds even when store.emit() fires before return true", async () => {
+  const listeners = new Set();
+  let saveOk = false;
+  const store = makeViewStore({
+    saveKaoyanPaperMarks: async () => {
+      if (!saveOk) return false;
+      // 模拟 emit() 在 return true 之前同步触发
+      for (const fn of listeners) fn(store.state);
+      return true;
+    },
+  });
+  const uiState = {
+    kyMarksEditing: true,
+    kyMarksDraft: { weekId: SAMPLE_STATE.current_week.week_id, base: SAMPLE_STATE.current_week.paper_marks, value: "待保存备注" },
+  };
+  let rerenderCount = 0;
+  const container = createMockElement("div");
+  const rerender = () => {
+    rerenderCount += 1;
+    container.empty();
+    renderKaoyanHub(container, store, uiState, { switchTab: () => {}, rerender, toggleCloze: () => {}, startQuiz: () => {} });
+  };
+  listeners.add(rerender);
+  rerender();
+
+  // 1. 保存失败：留在编辑态且不丢草稿
+  let saveBtn = container.querySelectorAll("button").find(b => b.attrs["data-role"] === "ky-marks-save");
+  assert.ok(saveBtn);
+  const fnsFail = saveBtn.listeners.click || [];
+  for (const fn of fnsFail) await fn({ currentTarget: saveBtn, preventDefault() {} });
+  assert.equal(uiState.kyMarksEditing, true);
+  assert.equal(uiState.kyMarksDraft?.value, "待保存备注");
+  assert.equal(container.querySelector(".sh-ky-marks-readonly"), null);
+
+  // 2. 保存成功（emit 先于 return true）：清空草稿、退出编辑态、补调 rerender 并回到只读行
+  saveOk = true;
+  const beforeOkRerender = rerenderCount;
+  saveBtn = container.querySelectorAll("button").find(b => b.attrs["data-role"] === "ky-marks-save");
+  const fnsOk = saveBtn.listeners.click || [];
+  for (const fn of fnsOk) await fn({ currentTarget: saveBtn, preventDefault() {} });
+  assert.equal(uiState.kyMarksEditing, false);
+  assert.equal(uiState.kyMarksDraft, null);
+  assert.ok(rerenderCount > beforeOkRerender);
+  assert.ok(container.querySelector(".sh-ky-marks-readonly"));
 });

@@ -167,33 +167,38 @@ export function renderOpportunityExplorer(container, store, uiState, callbacks) 
   root.appendChild(listHost);
 
   // 近期极简速报 & 历史归档直达（持久化展开状态）
-  const repSec = el("details", "sh-card sh-details");
+  const repSec = setKey(el("details", "sh-card sh-details"), "exp-rep-sec");
   if (uiState.expRepOpen) repSec.open = true;
-  repSec.addEventListener("toggle", () => {
-    uiState.expRepOpen = repSec.open;
+  on(repSec, "toggle", (ev) => {
+    uiState.expRepOpen = Boolean((ev?.currentTarget || repSec).open);
   });
   repSec.appendChild(
     el("summary", "sh-details-sum", `每日速报文档（新期 ${state.reports.length} · 历史归档 ${state.archivedReports.length}）`)
   );
   const repBody = el("div", "sh-rep-links");
   for (const r of state.reports.slice(0, 8)) {
-    const row = el("div", "sh-rep-row");
+    const row = setKey(el("div", "sh-rep-row"), `rep-row-${r.path}`);
     const modeBadge = getReportModeBadge(r);
     if (modeBadge) {
       row.appendChild(el("span", `sh-pill sh-pill-${modeBadge.tone}`, escapeHtml(modeBadge.label)));
     }
-    const b = el("button", "sh-link-btn sh-rep-link", `${escapeHtml(r.name)}（直接 ${r.qualified} · 附条件 ${r.conditional}）`);
+    const b = setKey(
+      el("button", "sh-link-btn sh-rep-link", `${escapeHtml(r.name)}（直接 ${r.qualified} · 附条件 ${r.conditional}）`),
+      `rep-btn-${r.path}`
+    );
     b.type = "button";
-    b.addEventListener("click", () => store.openFile(r.path));
+    on(b, "click", () => store.openFile(r.path));
     row.appendChild(b);
     repBody.appendChild(row);
   }
   if (state.archivedReports.length) {
-    repBody.appendChild(el("div", "sh-muted-tag sh-mt-sm", `历史简报归档（归档/ 共 ${state.archivedReports.length} 份）：`));
+    repBody.appendChild(
+      setKey(el("div", "sh-muted-tag sh-mt-sm", `历史简报归档（归档/ 共 ${state.archivedReports.length} 份）：`), "exp-rep-arch-head")
+    );
     for (const ar of state.archivedReports.slice(0, 12)) {
-      const b = el("button", "sh-link-btn sh-rep-link is-muted", escapeHtml(ar.name));
+      const b = setKey(el("button", "sh-link-btn sh-rep-link is-muted", escapeHtml(ar.name)), `rep-arch-${ar.path}`);
       b.type = "button";
-      b.addEventListener("click", () => store.openFile(ar.path));
+      on(b, "click", () => store.openFile(ar.path));
       repBody.appendChild(b);
     }
   }
