@@ -6,6 +6,17 @@ import { ICONS } from "../icons.js";
 import { el, on, setKey, escapeHtml, isNarrow, OPP_STATUS_TABS } from "./shared.js";
 
 const PREF_FILE_PATH = "日报/data/preferences.json";
+const PROPOSAL_IN_FLIGHT = new WeakMap();
+const TAG_IN_FLIGHT = new WeakMap();
+
+function getStoreKeySet(map, store) {
+  let set = map.get(store);
+  if (!set) {
+    set = new Set();
+    map.set(store, set);
+  }
+  return set;
+}
 
 const PRESET_MILESTONES = [
   "Python 基础语法入门",
@@ -108,8 +119,9 @@ export function renderProfileStudio(container, store, uiState) {
   if (!pendingProps.length) {
     propCard.appendChild(el("div", "sh-empty", "当前暂无待决提案。在总指挥台或机会库多做几次采纳/去除反馈后，系统会自动提炼规律并呈报于此。"));
   } else {
+    const propInFlight = getStoreKeySet(PROPOSAL_IN_FLIGHT, store);
     for (const p of pendingProps) {
-      const item = el("div", "sh-proposal");
+      const item = setKey(el("div", "sh-proposal"), `prop-${p.id}`);
       item.innerHTML = `
         <div class="sh-item-title">${escapeHtml(p.title)}</div>
         <div class="sh-opp-desc">${escapeHtml(p.content)}</div>
@@ -120,15 +132,24 @@ export function renderProfileStudio(container, store, uiState) {
       okBtn.type = "button";
       const noBtn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", "忽略此提案");
       noBtn.type = "button";
-      let propInFlight = false;
-      const setPropBusy = (busy) => {
-        propInFlight = busy;
-        okBtn.disabled = busy;
-        noBtn.disabled = busy;
+      const isBusy = propInFlight.has(p.id);
+      okBtn.disabled = isBusy;
+      noBtn.disabled = isBusy;
+      const setPropBusy = (card, busy) => {
+        if (busy) propInFlight.add(p.id);
+        else propInFlight.delete(p.id);
+        const buttons = typeof card.querySelectorAll === "function" ? card.querySelectorAll("button") : [];
+        if (buttons.length) {
+          for (const b of buttons) b.disabled = busy;
+        } else {
+          okBtn.disabled = busy;
+          noBtn.disabled = busy;
+        }
       };
-      okBtn.addEventListener("click", async () => {
-        if (propInFlight) return;
-        setPropBusy(true);
+      on(okBtn, "click", async function (ev) {
+        if (propInFlight.has(p.id)) return;
+        const card = (ev?.currentTarget || this)?.closest?.(".sh-proposal") || item;
+        setPropBusy(card, true);
         try {
           await runPrefWrite(
             store,
@@ -139,12 +160,13 @@ export function renderProfileStudio(container, store, uiState) {
             }
           );
         } finally {
-          setPropBusy(false);
+          setPropBusy(card, false);
         }
       });
-      noBtn.addEventListener("click", async () => {
-        if (propInFlight) return;
-        setPropBusy(true);
+      on(noBtn, "click", async function (ev) {
+        if (propInFlight.has(p.id)) return;
+        const card = (ev?.currentTarget || this)?.closest?.(".sh-proposal") || item;
+        setPropBusy(card, true);
         try {
           await runPrefWrite(
             store,
@@ -152,7 +174,7 @@ export function renderProfileStudio(container, store, uiState) {
             { failNotice: "忽略提案失败，请检查配置文件" }
           );
         } finally {
-          setPropBusy(false);
+          setPropBusy(card, false);
         }
       });
       btns.appendChild(okBtn);
@@ -383,9 +405,13 @@ export function renderProfileStudio(container, store, uiState) {
   for (const s of sectionEls) {
     const navBtn = el("button", "sh-toc-item", escapeHtml(s.label));
     navBtn.type = "button";
-    on(navBtn, "click", () => {
-      if (typeof s.el.scrollIntoView === "function") {
-        s.el.scrollIntoView({ behavior: "smooth", block: "start" });
+    on(navBtn, "click", function (ev) {
+      const target =
+        (ev?.currentTarget || this)?.closest?.(".sh-profile-layout")?.querySelector?.(`#${s.id}`) ||
+        document.getElementById?.(s.id) ||
+        s.el;
+      if (typeof target?.scrollIntoView === "function") {
+        target.scrollIntoView({ behavior: "smooth", block: "start" });
       }
     });
     toc.appendChild(navBtn);
@@ -401,30 +427,40 @@ export function renderProfileStudio(container, store, uiState) {
 function renderTagEditor(title, store, prefKey, tone, placeholder, failNotice) {
   const getTags = () => (Array.isArray(store.state.preferences?.[prefKey]) ? store.state.preferences[prefKey] : []);
   const tags = getTags();
+  const tagInFlight = getStoreKeySet(TAG_IN_FLIGHT, store);
+  const isBusy = tagInFlight.has(prefKey);
 
-  const block = el("div", "sh-tag-block");
+  const block = setKey(el("div", "sh-tag-block"), `tag-block-${prefKey}`);
   block.appendChild(el("div", "sh-field-label", escapeHtml(title)));
   const row = el("div", "sh-badge-row");
 
-  let inFlight = false;
-  const delButtons = [];
-  const inp = document.createElement("input");
-  const btn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", "添加");
-  const setBusy = (busy) => {
-    inFlight = busy;
-    inp.disabled = busy;
-    btn.disabled = busy;
-    for (const db of delButtons) db.disabled = busy;
+  const getLiveTagBlock = (ev, self) =>
+    (ev?.currentTarget || self)?.closest?.(".sh-tag-block") || block;
+
+  const setTagBlockBusy = (liveBlock, busy) => {
+    if (busy) tagInFlight.add(prefKey);
+    else tagInFlight.delete(prefKey);
+    const liveInp = liveBlock.querySelector("input");
+    const liveAddBtn = liveBlock.querySelector(".sh-meta-edit")?.querySelector("button");
+    const liveDelBtns = liveBlock.querySelectorAll(".sh-x-btn");
+    if (liveInp) liveInp.disabled = busy;
+    if (liveAddBtn) liveAddBtn.disabled = busy;
+    for (const db of liveDelBtns) db.disabled = busy;
   };
 
   for (const t of tags) {
-    const pill = el("span", `sh-pill sh-pill-${tone} sh-pill-rem`, `${escapeHtml(t)} <button type="button" class="sh-x-btn" aria-label="删除">×</button>`);
+    const pill = setKey(
+      el("span", `sh-pill sh-pill-${tone} sh-pill-rem`, `${escapeHtml(t)} <button type="button" class="sh-x-btn" aria-label="删除">×</button>`),
+      `tag-${prefKey}-${t}`
+    );
     const delBtn = pill.querySelector("button");
-    delBtn.addEventListener("click", async () => {
-      if (inFlight) return;
+    delBtn.disabled = isBusy;
+    on(delBtn, "click", async function (ev) {
+      if (tagInFlight.has(prefKey)) return;
+      const liveBlock = getLiveTagBlock(ev, this);
       const latest = getTags();
       const nextTags = latest.filter(x => x !== t);
-      setBusy(true);
+      setTagBlockBusy(liveBlock, true);
       try {
         await runPrefWrite(
           store,
@@ -432,44 +468,55 @@ function renderTagEditor(title, store, prefKey, tone, placeholder, failNotice) {
           { failNotice }
         );
       } finally {
-        setBusy(false);
+        setTagBlockBusy(liveBlock, false);
       }
     });
-    delButtons.push(delBtn);
     row.appendChild(pill);
   }
   if (!tags.length) row.appendChild(el("span", "sh-muted-tag", "暂无"));
   block.appendChild(row);
 
   const addRow = el("div", "sh-meta-edit sh-mt-xs");
+  const inp = document.createElement("input");
   inp.type = "text";
   inp.className = "sh-input sh-flex-1";
   inp.placeholder = placeholder;
-  const addFn = async () => {
-    if (inFlight) return;
-    const v = inp.value.trim();
+  inp.disabled = isBusy;
+  const btn = el("button", "sh-btn sh-btn-ghost sh-btn-sm", "添加");
+  btn.type = "button";
+  btn.disabled = isBusy;
+  const addFn = async (ev, self) => {
+    if (tagInFlight.has(prefKey)) return;
+    const liveBlock = getLiveTagBlock(ev, self);
+    const liveInp = liveBlock.querySelector("input");
+    const v = (liveInp?.value || "").trim();
     const latest = getTags();
     if (!v || latest.includes(v)) return;
-    setBusy(true);
+    setTagBlockBusy(liveBlock, true);
     try {
       const ok = await runPrefWrite(
         store,
         () => store.savePreferences({ [prefKey]: [...latest, v] }),
         { failNotice }
       );
-      if (ok) inp.value = "";
+      if (ok) {
+        const afterInp = liveBlock.querySelector("input") || liveInp;
+        if (afterInp) afterInp.value = "";
+      }
     } finally {
-      setBusy(false);
+      setTagBlockBusy(liveBlock, false);
     }
   };
-  inp.addEventListener("keydown", (e) => {
+  on(inp, "keydown", function (e) {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === "Enter") {
       e.preventDefault();
-      addFn();
+      return addFn(e, this);
     }
   });
-  btn.type = "button";
-  btn.addEventListener("click", addFn);
+  on(btn, "click", function (ev) {
+    return addFn(ev, this);
+  });
   addRow.appendChild(inp);
   addRow.appendChild(btn);
   block.appendChild(addRow);
