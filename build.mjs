@@ -22,6 +22,253 @@ const MODULE_ORDER = [
   "src/main.js",
 ];
 
+export function compactModuleSource(src) {
+  const out = [];
+  const n = src.length;
+  let i = 0;
+  let atLineStart = true;
+  let prev = "op";
+  let pendingControl = false;
+  const parenStack = [];
+  const REGEX_AFTER_KEYWORD = new Set([
+    "return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw",
+    "case", "do", "else", "yield", "await", "default", "extends",
+  ]);
+  const CONTROL_KEYWORDS = new Set(["if", "while", "for", "with", "switch", "catch"]);
+  const emit = (s) => out.push(s);
+  const isIdStart = (c) => (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || c === "_" || c === "$";
+  const isIdPart = (c) => isIdStart(c) || (c >= "0" && c <= "9");
+
+  const skipLineIndent = () => {
+    if (!atLineStart) return;
+    while (i < n && (src[i] === " " || src[i] === "\t")) i++;
+    atLineStart = false;
+  };
+
+  const copyEscaped = () => {
+    emit(src[i]);
+    if (i + 1 < n) {
+      emit(src[i + 1]);
+      i += 2;
+    } else {
+      i++;
+    }
+  };
+
+  const scanString = (quote) => {
+    emit(src[i]);
+    i++;
+    while (i < n) {
+      const c = src[i];
+      if (c === "\\") {
+        copyEscaped();
+        continue;
+      }
+      emit(c);
+      i++;
+      if (c === quote || c === "\n") break;
+    }
+    prev = "value";
+  };
+
+  const scanRegex = () => {
+    emit(src[i]);
+    i++;
+    let inClass = false;
+    while (i < n) {
+      const c = src[i];
+      if (c === "\\") {
+        copyEscaped();
+        continue;
+      }
+      if (c === "\n") break;
+      emit(c);
+      i++;
+      if (c === "[") inClass = true;
+      else if (c === "]") inClass = false;
+      else if (c === "/" && !inClass) break;
+    }
+    while (i < n && isIdPart(src[i])) {
+      emit(src[i]);
+      i++;
+    }
+    prev = "value";
+  };
+
+  const scanTemplate = () => {
+    emit(src[i]);
+    i++;
+    while (i < n) {
+      const c = src[i];
+      if (c === "\\") {
+        copyEscaped();
+        continue;
+      }
+      if (c === "`") {
+        emit(c);
+        i++;
+        break;
+      }
+      if (c === "$" && src[i + 1] === "{") {
+        emit("${");
+        i += 2;
+        scanCode(true);
+        if (i < n && src[i] === "}") {
+          emit("}");
+          i++;
+        }
+        atLineStart = false;
+        continue;
+      }
+      if (c === "\n") {
+        emit(c);
+        i++;
+        atLineStart = false;
+        continue;
+      }
+      emit(c);
+      i++;
+    }
+    prev = "value";
+  };
+
+  const scanCode = (untilBrace) => {
+    let braceDepth = 0;
+    while (i < n) {
+      if (atLineStart) skipLineIndent();
+      if (i >= n) break;
+      const c = src[i];
+      if (c === "\n") {
+        emit(c);
+        i++;
+        atLineStart = true;
+        continue;
+      }
+      if (c === " " || c === "\t" || c === "\r") {
+        emit(c);
+        i++;
+        continue;
+      }
+      if (c === "/" && src[i + 1] === "/") {
+        i += 2;
+        while (i < n && src[i] !== "\n") i++;
+        continue;
+      }
+      if (c === "/" && src[i + 1] === "*") {
+        i += 2;
+        let sawNewline = false;
+        while (i < n && !(src[i] === "*" && src[i + 1] === "/")) {
+          if (src[i] === "\n") sawNewline = true;
+          i++;
+        }
+        i += 2;
+        if (sawNewline) {
+          if (out[out.length - 1] !== "\n") emit("\n");
+          atLineStart = true;
+        } else {
+          emit(" ");
+        }
+        continue;
+      }
+      if (c === "'" || c === '"') {
+        scanString(c);
+        pendingControl = false;
+        continue;
+      }
+      if (c === "`") {
+        scanTemplate();
+        pendingControl = false;
+        continue;
+      }
+      if (c === "/") {
+        pendingControl = false;
+        if (prev === "value") {
+          emit("/");
+          i++;
+          prev = "op";
+          continue;
+        }
+        scanRegex();
+        continue;
+      }
+      if (isIdStart(c)) {
+        const start = i;
+        while (i < n && isIdPart(src[i])) i++;
+        const word = src.slice(start, i);
+        emit(word);
+        if (CONTROL_KEYWORDS.has(word)) {
+          pendingControl = true;
+        } else if (!(word === "await" && pendingControl)) {
+          pendingControl = false;
+        }
+        prev = REGEX_AFTER_KEYWORD.has(word) ? "op" : "value";
+        continue;
+      }
+      if (c >= "0" && c <= "9") {
+        const start = i;
+        while (i < n && (isIdPart(src[i]) || src[i] === ".")) i++;
+        emit(src.slice(start, i));
+        pendingControl = false;
+        prev = "value";
+        continue;
+      }
+      if (c === "(") {
+        parenStack.push(pendingControl);
+        pendingControl = false;
+        emit(c);
+        i++;
+        prev = "op";
+        continue;
+      }
+      if (c === ")") {
+        const wasControl = parenStack.pop() === true;
+        pendingControl = false;
+        emit(c);
+        i++;
+        prev = wasControl ? "control" : "value";
+        continue;
+      }
+      if (c === "{") {
+        braceDepth++;
+        pendingControl = false;
+        emit(c);
+        i++;
+        prev = "op";
+        continue;
+      }
+      if (c === "}") {
+        if (untilBrace && braceDepth === 0) return;
+        if (braceDepth > 0) braceDepth--;
+        pendingControl = false;
+        emit(c);
+        i++;
+        prev = "op";
+        continue;
+      }
+      if ((c === "+" || c === "-") && src[i + 1] === c && prev === "value") {
+        pendingControl = false;
+        emit(c + c);
+        i += 2;
+        continue;
+      }
+      if (c === "]") {
+        pendingControl = false;
+        emit(c);
+        i++;
+        prev = "value";
+        continue;
+      }
+      pendingControl = false;
+      emit(c);
+      i++;
+      prev = "op";
+    }
+  };
+
+  scanCode(false);
+  return out.join("");
+}
+
 // Wrap each module in a clean lightweight CJS-like module registry so local helpers never collide!
 function bundleWithRegistry() {
   const chunks = [
@@ -87,8 +334,9 @@ function bundleWithRegistry() {
       exportLines.push(`exports.default = ${defaultExportName};`);
     }
 
+    const body = compactModuleSource(`${transformed}\n${exportLines.join("\n")}`);
     chunks.push(
-      `__modules[${JSON.stringify(modId)}] = { loaded: false, exports: {}, fn(exports, __require) {\n${transformed}\n${exportLines.join("\n")}\n}};`
+      `__modules[${JSON.stringify(modId)}] = { loaded: false, exports: {}, fn(exports, __require) {\n${body}\n}};`
     );
   }
 
@@ -121,4 +369,6 @@ function main() {
   }
 }
 
-main();
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main();
+}

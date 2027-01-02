@@ -1,0 +1,98 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { compactModuleSource } from "../build.mjs";
+
+const evalModule = (source, tail = "") => new Function(`${source}\n${tail}`)();
+
+test("strips comments and indentation while preserving string, template and regex literals", () => {
+  const source = [
+    "// header comment",
+    "function build() {",
+    "  // inner comment",
+    '  const url = "https://example.com/a//b"; /* block comment */',
+    "  const text = `line1",
+    "  // template text, not a comment",
+    '  ${ "x" /* inline comment */ }`;',
+    "  const re = /a\\/\\/b`c/; // trailing comment",
+    "  return [url, text, re.source];",
+    "}",
+  ].join("\n");
+
+  const min = compactModuleSource(source);
+  assert.ok(!min.includes("header comment"));
+  assert.ok(!min.includes("inner comment"));
+  assert.ok(!min.includes("block comment"));
+  assert.ok(!min.includes("inline comment"));
+  assert.ok(!min.includes("trailing comment"));
+  assert.match(min, /^function build\(\) \{$/m, "indented code lines start at column 0");
+  assert.match(min, /^const url = /m);
+
+  const [url, text, reSource] = evalModule(min, "return build();");
+  assert.equal(url, "https://example.com/a//b");
+  assert.equal(text, "line1\n  // template text, not a comment\n  x");
+  assert.equal(reSource, "a\\/\\/b`c");
+});
+
+test("keeps division and regex apart after closing parens and postfix increments", () => {
+  const source = [
+    "function f(a, b) {",
+    "  let i = 1;",
+    "  const q = (a + b) / 2; // drop trailing",
+    "  const r = i++ / 2; // drop postfix",
+    "  return [q, r];",
+    "}",
+  ].join("\n");
+
+  const min = compactModuleSource(source);
+  assert.ok(!min.includes("drop trailing"));
+  assert.ok(!min.includes("drop postfix"));
+  assert.deepEqual(evalModule(min, "return f(4, 2);"), [3, 0.5]);
+});
+
+test("keeps a regex after a control-statement paren intact", () => {
+  const source = String.raw`function f(flag, y) {
+  let n = 0;
+  const half = (1 + 2) / 3;
+  if (flag) /\//.test(y) && (n += 1);
+  if (flag) /[//]/.test(y) && (n += 2);
+  for (let i = 0; i < 1; i++) /\//.test(y) && (n += 4);
+  return [n, half];
+}
+`;
+  const min = compactModuleSource(source);
+  const f = evalModule(min, "return f;");
+  assert.deepEqual(f(true, "/"), [7, 1]);
+  assert.deepEqual(f(true, "x"), [0, 1]);
+  assert.deepEqual(f(false, "/"), [4, 1]);
+});
+
+test("preserves line breaks so automatic semicolon insertion does not change behavior", () => {
+  const source = [
+    "function f() {",
+    "  return",
+    "  // comment between return and value",
+    "  42",
+    "}",
+    "function g() {",
+    "  return 7",
+    "}",
+  ].join("\n");
+
+  const min = compactModuleSource(source);
+  assert.deepEqual(evalModule(min, "return [f(), g()];"), [undefined, 7]);
+});
+
+test("removes block comments and handles nested template expressions", () => {
+  const source = [
+    "function f() {",
+    "  /* multi-line",
+    "     block comment */",
+    '  const name = "q";',
+    "  return `outer ${`inner ${name}`}`;",
+    "}",
+  ].join("\n");
+
+  const min = compactModuleSource(source);
+  assert.ok(!min.includes("block comment"));
+  assert.equal(evalModule(min, "return f();"), "outer inner q");
+});

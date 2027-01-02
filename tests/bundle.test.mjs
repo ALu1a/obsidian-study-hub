@@ -59,6 +59,13 @@ test("build.mjs produces valid dist artifacts and dist/main.js loads cleanly wit
 
   const bundleCode = fs.readFileSync(distMainPath, "utf8");
 
+  const sourceBytes = listFilesRecursive(path.join(ROOT, "src"), ".js")
+    .reduce((sum, file) => sum + fs.statSync(file).size, 0);
+  assert.ok(
+    Buffer.byteLength(bundleCode, "utf8") < sourceBytes,
+    "dist/main.js must be smaller than the concatenated src files after compaction"
+  );
+
   // Ensure no untransformed top-level ES import/export leaked into the CJS bundle
   assert.doesNotMatch(
     bundleCode,

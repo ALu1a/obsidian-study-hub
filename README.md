@@ -28,6 +28,7 @@
 │   └── views/                # 6 个核心视图模块 + shared.js 公共视图工具
 ├── tests/
 │   ├── bundle.test.mjs       # 打包产物加载、清单一致、CSS 平衡与移动端红线校验
+│   ├── build.test.mjs        # 构建源码压缩的字面量保留、正则/除法与换行语义测试
 │   ├── core.test.mjs         # 核心纯函数单元测试
 │   ├── display-guards.test.mjs # 展示边界与异常日期守卫测试
 │   ├── dom-patch.test.mjs    # Keyed DOM Patch、焦点保护与动效降级测试
