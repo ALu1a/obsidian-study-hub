@@ -186,8 +186,27 @@ test("src/ remains mobile-compatible (no Node built-ins) and repo has no hardcod
   assert.doesNotMatch(buildContent, localDrivePathPattern, "build.mjs must not hardcode local drive paths");
 });
 
+function createBundleText(text) {
+  const node = {
+    nodeType: 3,
+    textContent: String(text ?? ""),
+    parentNode: null,
+    remove() {
+      if (node.parentNode) node.parentNode.removeChild?.(node);
+    },
+    cloneNode() {
+      return createBundleText(node.textContent);
+    },
+    contains() {
+      return false;
+    },
+  };
+  return node;
+}
+
 function createBundleElement(tag = "div") {
-  const children = [];
+  let children = [];
+  let parent = null;
   const listeners = new Map();
   const attrs = new Map();
   const node = {
@@ -204,9 +223,65 @@ function createBundleElement(tag = "div") {
     open: false,
     selected: false,
     style: {},
-    children,
-    childNodes: children,
-    parentElement: null,
+    get children() {
+      return children;
+    },
+    get childNodes() {
+      return children;
+    },
+    get parentNode() {
+      return parent;
+    },
+    set parentNode(value) {
+      parent = value;
+    },
+    get parentElement() {
+      return parent && parent.nodeType === 1 ? parent : null;
+    },
+    set parentElement(value) {
+      parent = value;
+    },
+    get firstChild() {
+      return children[0] || null;
+    },
+    get lastChild() {
+      return children[children.length - 1] || null;
+    },
+    get firstElementChild() {
+      return children.find((child) => child.nodeType === 1) || null;
+    },
+    get lastElementChild() {
+      for (let index = children.length - 1; index >= 0; index--) {
+        if (children[index].nodeType === 1) return children[index];
+      }
+      return null;
+    },
+    get nextSibling() {
+      if (!parent) return null;
+      const index = parent.children.indexOf(node);
+      return index >= 0 ? parent.children[index + 1] || null : null;
+    },
+    get previousSibling() {
+      if (!parent) return null;
+      const index = parent.children.indexOf(node);
+      return index > 0 ? parent.children[index - 1] : null;
+    },
+    get nextElementSibling() {
+      if (!parent) return null;
+      const siblings = parent.children;
+      for (let index = siblings.indexOf(node) + 1; index > 0 && index < siblings.length; index++) {
+        if (siblings[index].nodeType === 1) return siblings[index];
+      }
+      return null;
+    },
+    get previousElementSibling() {
+      if (!parent) return null;
+      const siblings = parent.children;
+      for (let index = siblings.indexOf(node) - 1; index >= 0; index--) {
+        if (siblings[index].nodeType === 1) return siblings[index];
+      }
+      return null;
+    },
     scrollTop: 0,
     clientWidth: 960,
     offsetLeft: 0,
@@ -215,7 +290,8 @@ function createBundleElement(tag = "div") {
     offsetParent: {},
     dataset: {},
     empty() {
-      children.length = 0;
+      for (const child of children) child.parentNode = null;
+      children = [];
       node.innerHTML = "";
       node.textContent = "";
     },
@@ -241,15 +317,31 @@ function createBundleElement(tag = "div") {
       attrs.delete(key);
     },
     appendChild(child) {
-      child.parentElement = node;
+      if (!child) return child;
+      if (child.parentNode) child.parentNode.removeChild?.(child);
+      child.parentNode = node;
       children.push(child);
       return child;
     },
+    removeChild(child) {
+      const index = children.indexOf(child);
+      if (index !== -1) {
+        children.splice(index, 1);
+        child.parentNode = null;
+      }
+      return child;
+    },
+    replaceChild(nextChild, oldChild) {
+      const index = children.indexOf(oldChild);
+      if (index === -1) return oldChild;
+      if (nextChild.parentNode) nextChild.parentNode.removeChild?.(nextChild);
+      nextChild.parentNode = node;
+      oldChild.parentNode = null;
+      children[index] = nextChild;
+      return oldChild;
+    },
     remove() {
-      if (!node.parentElement) return;
-      const index = node.parentElement.children.indexOf(node);
-      if (index !== -1) node.parentElement.children.splice(index, 1);
-      node.parentElement = null;
+      if (parent?.removeChild) parent.removeChild(node);
     },
     contains(target) {
       if (target === node) return true;
@@ -270,7 +362,7 @@ function createBundleElement(tag = "div") {
       const wantTag = wantClass ? null : selector.toUpperCase();
       const walk = (cur) => {
         for (const child of cur.children || []) {
-          if (wantClass ? child.classList.contains(wantClass) : child.tagName === wantTag) out.push(child);
+          if (wantClass ? child.classList?.contains(wantClass) : child.tagName === wantTag) out.push(child);
           walk(child);
         }
       };
@@ -280,6 +372,27 @@ function createBundleElement(tag = "div") {
         out.push(node._innerButton);
       }
       return out;
+    },
+    cloneNode(deep = false) {
+      const copy = createBundleElement(tag);
+      copy.className = node.className;
+      copy.innerHTML = node.innerHTML;
+      copy.textContent = node.textContent;
+      copy.type = node.type;
+      copy.title = node.title;
+      copy.value = node.value;
+      copy.placeholder = node.placeholder;
+      copy.checked = node.checked;
+      copy.disabled = node.disabled;
+      copy.open = node.open;
+      copy.selected = node.selected;
+      copy.style = { ...node.style };
+      copy.dataset = { ...node.dataset };
+      for (const [key, value] of attrs) copy.setAttribute(key, value);
+      if (deep) {
+        for (const child of children) copy.appendChild(child.cloneNode(true));
+      }
+      return copy;
     },
     addEventListener(type, fn) {
       if (!listeners.has(type)) listeners.set(type, new Set());
@@ -322,7 +435,10 @@ function createBundleDom() {
     body: createBundleElement("body"),
     activeElement: null,
     createElement: (tag) => createBundleElement(tag),
+    createElementNS: (_namespace, tag) => createBundleElement(tag),
+    createTextNode: (text) => createBundleText(text),
     querySelectorAll: () => [],
+    execCommand: () => false,
     addEventListener() {},
     removeEventListener() {},
   };
