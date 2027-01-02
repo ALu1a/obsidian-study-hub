@@ -3,160 +3,13 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { registerHooks } from "node:module";
+import { collectMarkup, createMockElement, installMockDom } from "./helpers/mock-dom.mjs";
+import { installObsidianMock } from "./helpers/mock-obsidian.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === "obsidian") {
-      return { url: "virtual:obsidian-mock-ky", shortCircuit: true };
-    }
-    return nextResolve(specifier, context);
-  },
-  load(url, context, nextLoad) {
-    if (url === "virtual:obsidian-mock-ky") {
-      return {
-        format: "module",
-        shortCircuit: true,
-        source: `
-          export class Notice { constructor(msg) { this.msg = msg; } }
-          export class Component { onload() {} onunload() {} addChild(c) { return c; } }
-          export class Plugin extends Component {}
-          export class ItemView extends Component {}
-          export class MarkdownRenderChild extends Component { constructor(el) { super(); this.containerEl = el; } }
-          export const MarkdownRenderer = { render: async () => {} };
-        `,
-      };
-    }
-    return nextLoad(url, context);
-  },
-});
-
-function createMockElement(tagName) {
-  const node = {
-    tagName: String(tagName || "div").toUpperCase(),
-    className: "",
-    innerHTML: "",
-    textContent: "",
-    type: "",
-    title: "",
-    checked: false,
-    disabled: false,
-    open: false,
-    value: "",
-    style: {},
-    attrs: {},
-    children: [],
-    parent: null,
-    listeners: {},
-    classList: {
-      _set: () => new Set(String(node.className || "").split(/\s+/).filter(Boolean)),
-      contains(cls) {
-        return this._set().has(cls);
-      },
-      add(...clsList) {
-        const s = this._set();
-        for (const c of clsList) s.add(c);
-        node.className = [...s].join(" ");
-      },
-      remove(...clsList) {
-        const s = this._set();
-        for (const c of clsList) s.delete(c);
-        node.className = [...s].join(" ");
-      },
-      toggle(cls, force) {
-        const s = this._set();
-        const shouldAdd = force === undefined ? !s.has(cls) : Boolean(force);
-        if (shouldAdd) s.add(cls);
-        else s.delete(cls);
-        node.className = [...s].join(" ");
-        return shouldAdd;
-      },
-    },
-    appendChild(child) {
-      child.parent = node;
-      node.children.push(child);
-      return child;
-    },
-    remove() {
-      if (node.parent) {
-        const i = node.parent.children.indexOf(node);
-        if (i !== -1) node.parent.children.splice(i, 1);
-        node.parent = null;
-      }
-    },
-    select() {
-      node._selected = true;
-    },
-    setSelectionRange(start, end) {
-      node._selRange = [start, end];
-    },
-    setAttribute(k, v) {
-      node.attrs[k] = String(v);
-    },
-    addEventListener(type, fn) {
-      if (!node.listeners[type]) node.listeners[type] = [];
-      node.listeners[type].push(fn);
-    },
-    dispatch(type, event = {}) {
-      for (const fn of node.listeners[type] || []) {
-        fn(event);
-      }
-    },
-    setText(txt) {
-      node.textContent = String(txt);
-    },
-    empty() {
-      node.children = [];
-      node.innerHTML = "";
-      node.textContent = "";
-    },
-    querySelectorAll(selector) {
-      const wantClass = selector.startsWith(".") ? selector.slice(1) : null;
-      const results = [];
-      const walk = (cur) => {
-        for (const ch of cur.children || []) {
-          if (wantClass ? ch.classList.contains(wantClass) : ch.tagName === selector.toUpperCase()) {
-            results.push(ch);
-          }
-          walk(ch);
-        }
-      };
-      walk(node);
-      return results;
-    },
-    querySelector(selector) {
-      return node.querySelectorAll(selector)[0] || null;
-    },
-    closest(selector) {
-      const wantClass = selector.startsWith(".") ? selector.slice(1) : null;
-      let cur = node;
-      while (cur) {
-        if (wantClass ? cur.classList.contains(wantClass) : cur.tagName === selector.toUpperCase()) {
-          return cur;
-        }
-        cur = cur.parent || null;
-      }
-      return null;
-    },
-  };
-  return node;
-}
-
-function collectMarkup(node) {
-  let out = `${node.innerHTML || ""}${node.textContent || ""}`;
-  for (const ch of node.children || []) {
-    out += `\n${collectMarkup(ch)}`;
-  }
-  return out;
-}
-
-globalThis.window = { innerWidth: 1200 };
-globalThis.document = {
-  body: createMockElement("body"),
-  createElement: (tag) => createMockElement(tag),
-};
+installObsidianMock();
+installMockDom({ innerWidth: 1200 });
 
 const {
   buildCalendarEvents,
@@ -657,7 +510,7 @@ test("Kaoyan regressions: paper_marks draft survives rerender, copy uses live dr
   globalThis.document.execCommand = (cmd) => {
     const ta = globalThis.document.body.children[globalThis.document.body.children.length - 1];
     assert.equal(cmd, "copy");
-    assert.equal(ta.attrs.readonly, "");
+    assert.equal(ta.getAttribute("readonly"), "");
     assert.equal(ta.style.left, "-9999px");
     assert.deepEqual(ta._selRange, [0, ta.value.length]);
     copiedText = ta.value;
@@ -891,9 +744,7 @@ test("#62 KaoyanHub copy context saves the exact live DOM input value when stale
     const freshInA = createMockElement("input");
     freshInA.type = "text";
     freshInA.value = "活DOM新值 3.1×";
-    const idxA = marksRowA.children.indexOf(staleInA);
-    freshInA.parent = marksRowA;
-    marksRowA.children[idxA] = freshInA;
+    marksRowA.replaceChild(freshInA, staleInA);
     const copyBtnA = elA.querySelectorAll("button").find(b => (b.innerHTML || "").includes("复制上下文"));
     assert.ok(copyBtnA);
     assert.ok(copyBtnA.closest(".sh-ky-hero"));
@@ -911,9 +762,7 @@ test("#62 KaoyanHub copy context saves the exact live DOM input value when stale
     const freshInB = createMockElement("input");
     freshInB.type = "text";
     freshInB.value = "活DOM新值 3.2×";
-    const idxB = marksRowB.children.indexOf(staleInB);
-    freshInB.parent = marksRowB;
-    marksRowB.children[idxB] = freshInB;
+    marksRowB.replaceChild(freshInB, staleInB);
     const copyBtnB = elB.querySelectorAll("button").find(b => (b.innerHTML || "").includes("复制上下文"));
     copyBtnB.dispatch("click", { currentTarget: copyBtnB });
     assert.match(copiedText, /活DOM新值 3\.2×/);
@@ -928,9 +777,7 @@ test("#62 KaoyanHub copy context saves the exact live DOM input value when stale
     const freshInC = createMockElement("input");
     freshInC.type = "text";
     freshInC.value = basePaperMarks;
-    const idxC = marksRowC.children.indexOf(staleInC);
-    freshInC.parent = marksRowC;
-    marksRowC.children[idxC] = freshInC;
+    marksRowC.replaceChild(freshInC, staleInC);
     const copyBtnC = elC.querySelectorAll("button").find(b => (b.innerHTML || "").includes("复制上下文"));
     copyBtnC.dispatch("click", { currentTarget: copyBtnC });
     assert.ok(copiedText.includes(basePaperMarks));
@@ -967,10 +814,9 @@ test("#63 KaoyanHub exits paper_marks editing mode after save succeeds even when
   rerender();
 
   // 1. 保存失败：留在编辑态且不丢草稿
-  let saveBtn = container.querySelectorAll("button").find(b => b.attrs["data-role"] === "ky-marks-save");
+  let saveBtn = container.querySelectorAll("button").find(b => b.getAttribute("data-role") === "ky-marks-save");
   assert.ok(saveBtn);
-  const fnsFail = saveBtn.listeners.click || [];
-  for (const fn of fnsFail) await fn({ currentTarget: saveBtn, preventDefault() {} });
+  await saveBtn.dispatch("click");
   assert.equal(uiState.kyMarksEditing, true);
   assert.equal(uiState.kyMarksDraft?.value, "待保存备注");
   assert.equal(container.querySelector(".sh-ky-marks-readonly"), null);
@@ -978,9 +824,8 @@ test("#63 KaoyanHub exits paper_marks editing mode after save succeeds even when
   // 2. 保存成功（emit 先于 return true）：清空草稿、退出编辑态、补调 rerender 并回到只读行
   saveOk = true;
   const beforeOkRerender = rerenderCount;
-  saveBtn = container.querySelectorAll("button").find(b => b.attrs["data-role"] === "ky-marks-save");
-  const fnsOk = saveBtn.listeners.click || [];
-  for (const fn of fnsOk) await fn({ currentTarget: saveBtn, preventDefault() {} });
+  saveBtn = container.querySelectorAll("button").find(b => b.getAttribute("data-role") === "ky-marks-save");
+  await saveBtn.dispatch("click");
   assert.equal(uiState.kyMarksEditing, false);
   assert.equal(uiState.kyMarksDraft, null);
   assert.ok(rerenderCount > beforeOkRerender);

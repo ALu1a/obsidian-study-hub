@@ -2,254 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { parseHomeworkIndex } from "../src/core.js";
 import { renderHomeworkBoard } from "../src/views/HomeworkBoard.js";
-
-function createFakeText(str) {
-  const node = {
-    nodeType: 3,
-    textContent: String(str ?? ""),
-    parentNode: null,
-    cloneNode() {
-      return createFakeText(node.textContent);
-    },
-  };
-  return node;
-}
-
-function createFakeElement(tag) {
-  const attrs = new Map();
-  const listeners = new Map();
-  let innerHtml = "";
-  let text = "";
-
-  const classList = {
-    add(...names) {
-      const set = new Set(node.className.split(/\s+/).filter(Boolean));
-      for (const n of names) if (n) set.add(String(n));
-      node.className = [...set].join(" ");
-    },
-    remove(...names) {
-      const drop = new Set(names.map(String));
-      node.className = node.className.split(/\s+/).filter(Boolean).filter((n) => !drop.has(n)).join(" ");
-    },
-    contains(name) {
-      return node.className.split(/\s+/).filter(Boolean).includes(String(name));
-    },
-    toggle(name, force) {
-      const has = classList.contains(name);
-      const next = force === undefined ? !has : Boolean(force);
-      if (next) classList.add(name);
-      else classList.remove(name);
-      return next;
-    },
-  };
-
-  const node = {
-    nodeType: 1,
-    tagName: String(tag).toUpperCase(),
-    className: "",
-    classList,
-    type: "",
-    value: "",
-    title: "",
-    checked: false,
-    disabled: false,
-    open: false,
-    selected: false,
-    children: [],
-    parentNode: null,
-    get innerHTML() {
-      return innerHtml;
-    },
-    set innerHTML(val) {
-      innerHtml = String(val ?? "");
-      text = innerHtml.replace(/<[^>]*>/g, "");
-      for (const child of this.children) child.parentNode = null;
-      this.children = [];
-    },
-    get textContent() {
-      if (this.children.length === 0) return text;
-      return text + this.children.map(c => c.textContent).join("");
-    },
-    set textContent(val) {
-      for (const child of this.children) child.parentNode = null;
-      text = String(val ?? "");
-      innerHtml = text;
-      this.children = [];
-    },
-    get firstChild() {
-      return this.children[0] || null;
-    },
-    get lastChild() {
-      return this.children[this.children.length - 1] || null;
-    },
-    get firstElementChild() {
-      return this.children.find((c) => c.nodeType === 1) || null;
-    },
-    get lastElementChild() {
-      for (let i = this.children.length - 1; i >= 0; i--) {
-        if (this.children[i].nodeType === 1) return this.children[i];
-      }
-      return null;
-    },
-    get nextSibling() {
-      const siblings = this.parentNode?.children || [];
-      const idx = siblings.indexOf(this);
-      return idx >= 0 ? siblings[idx + 1] || null : null;
-    },
-    get nextElementSibling() {
-      const siblings = this.parentNode?.children || [];
-      let idx = siblings.indexOf(this);
-      if (idx < 0) return null;
-      for (idx += 1; idx < siblings.length; idx++) {
-        if (siblings[idx].nodeType === 1) return siblings[idx];
-      }
-      return null;
-    },
-    appendChild(child) {
-      if (child) {
-        if (child.parentNode) child.parentNode.removeChild?.(child);
-        child.parentNode = this;
-        this.children.push(child);
-      }
-      return child;
-    },
-    removeChild(child) {
-      const idx = this.children.indexOf(child);
-      if (idx >= 0) {
-        this.children.splice(idx, 1);
-        child.parentNode = null;
-      }
-      return child;
-    },
-    setAttribute(name, val) {
-      attrs.set(name, String(val));
-      if (name === "class") this.className = String(val);
-    },
-    getAttribute(name) {
-      return attrs.has(name) ? attrs.get(name) : null;
-    },
-    addEventListener(type, fn) {
-      if (!listeners.has(type)) listeners.set(type, []);
-      listeners.get(type).push(fn);
-    },
-    __emit(type, ev) {
-      const fns = listeners.get(type) || [];
-      return fns.map((fn) => fn(ev));
-    },
-    async dispatch(type, ev = {}) {
-      const event = { target: this, preventDefault() {}, ...ev };
-      const pending = [];
-      let current = this;
-      while (current) {
-        event.currentTarget = current;
-        const results = current.__emit?.(type, event) || [];
-        for (const r of results) pending.push(r);
-        current = current.parentNode;
-      }
-      for (const r of pending) await r;
-    },
-    closest(selector) {
-      let current = this;
-      while (current && current.nodeType === 1) {
-        if (current.matches(selector)) return current;
-        current = current.parentNode;
-      }
-      return null;
-    },
-    matches(selector) {
-      const trimmed = selector.trim();
-      if (!trimmed) return false;
-      const parts = trimmed.match(/([.#]?[^.#[\]]+|\[[^\]]+\])/g) || [];
-      const classes = this.className ? this.className.split(/\s+/).filter(Boolean) : [];
-      for (const part of parts) {
-        if (part.startsWith(".")) {
-          if (!classes.includes(part.slice(1))) return false;
-        } else if (part.startsWith("#")) {
-          if (attrs.get("id") !== part.slice(1)) return false;
-        } else if (part.startsWith("[") && part.endsWith("]")) {
-          const inner = part.slice(1, -1);
-          const eq = inner.indexOf("=");
-          if (eq === -1) {
-            if (!attrs.has(inner.trim())) return false;
-            continue;
-          }
-          const m = inner.match(/^([^=]+)=["']?([^"']*)["']?$/);
-          if (!m) return false;
-          const k = m[1].trim();
-          const v = m[2];
-          const actual = k === "type" ? this.type : attrs.get(k);
-          if (actual !== v) return false;
-        } else {
-          if (this.tagName !== part.toUpperCase()) return false;
-        }
-      }
-      return true;
-    },
-    querySelectorAll(selector) {
-      const results = [];
-      const walk = (n) => {
-        for (const c of n.children || []) {
-          if (c.tagName && c.matches(selector)) results.push(c);
-          if (c.children) walk(c);
-        }
-      };
-      walk(this);
-      return results;
-    },
-    querySelector(selector) {
-      return this.querySelectorAll(selector)[0] || null;
-    },
-    cloneNode(deep) {
-      const clone = createFakeElement(this.tagName);
-      clone.className = this.className;
-      clone.type = this.type;
-      clone.value = this.value;
-      clone.title = this.title;
-      clone.checked = this.checked;
-      clone.disabled = this.disabled;
-      clone.open = this.open;
-      clone.selected = this.selected;
-      for (const [k, v] of attrs) clone.setAttribute(k, v);
-      clone.__setRawState(text, innerHtml);
-      if (deep) {
-        for (const child of this.children) clone.appendChild(child.cloneNode(true));
-      }
-      return clone;
-    },
-    __setRawState(nextText, nextHtml) {
-      text = String(nextText ?? "");
-      innerHtml = String(nextHtml ?? "");
-    },
-  };
-  return node;
-}
-
-function createFakeDocument() {
-  return {
-    createElement(tag) {
-      return createFakeElement(tag);
-    },
-    createElementNS(_ns, tag) {
-      return createFakeElement(tag);
-    },
-    createTextNode(str) {
-      return createFakeText(str);
-    },
-  };
-}
+import { createMockElement as createFakeElement, flushMacrotask, withMockDom } from "./helpers/mock-dom.mjs";
 
 function withFakeDom(fn) {
-  const prevDocument = globalThis.document;
-  globalThis.document = createFakeDocument();
-  return Promise.resolve()
-    .then(() => fn(globalThis.document))
-    .finally(() => {
-      if (prevDocument === undefined) {
-        delete globalThis.document;
-      } else {
-        globalThis.document = prevDocument;
-      }
-    });
+  return withMockDom(({ doc }) => fn(doc));
 }
 
 function makeHwState(md, today = "2026-12-30") {
@@ -257,10 +13,6 @@ function makeHwState(md, today = "2026-12-30") {
     today,
     homeworks: parseHomeworkIndex(md),
   };
-}
-
-function flushMicrotasks() {
-  return new Promise(resolve => setTimeout(resolve, 0));
 }
 
 test("Issue #21: misplaced checked items in ## 待完成 render visibly with consistent counts", async () => {
@@ -463,7 +215,7 @@ test("Issue #22: failed due date edits and clears rollback value and restore con
     assert.equal(clearBtn.disabled, true);
     pendingResolve();
     await changePromise;
-    await flushMicrotasks();
+    await flushMacrotask();
     assert.equal(datedInput.value, "2026-12-31");
     assert.equal(datedInput.disabled, false);
     assert.equal(clearBtn.disabled, false);
@@ -472,7 +224,7 @@ test("Issue #22: failed due date edits and clears rollback value and restore con
     mode = "reject";
     datedInput.value = "2027-01-08";
     await datedInput.dispatch("change");
-    await flushMicrotasks();
+    await flushMacrotask();
     assert.equal(datedInput.value, "2026-12-31");
     assert.equal(datedInput.disabled, false);
     assert.equal(clearBtn.disabled, false);
@@ -481,14 +233,14 @@ test("Issue #22: failed due date edits and clears rollback value and restore con
     mode = "false";
     datedInput.value = "";
     await clearBtn.dispatch("click");
-    await flushMicrotasks();
+    await flushMacrotask();
     assert.equal(datedInput.value, "2026-12-31");
     assert.equal(datedInput.disabled, false);
     assert.equal(clearBtn.disabled, false);
 
     mode = "reject";
     await clearBtn.dispatch("click");
-    await flushMicrotasks();
+    await flushMacrotask();
     assert.equal(datedInput.value, "2026-12-31");
     assert.equal(datedInput.disabled, false);
     assert.equal(clearBtn.disabled, false);
@@ -497,14 +249,14 @@ test("Issue #22: failed due date edits and clears rollback value and restore con
     mode = "false";
     undatedInput.value = "2027-01-10";
     await undatedInput.dispatch("change");
-    await flushMicrotasks();
+    await flushMacrotask();
     assert.equal(undatedInput.value, "");
     assert.equal(undatedInput.disabled, false);
 
     mode = "reject";
     undatedInput.value = "2027-01-12";
     await undatedInput.dispatch("change");
-    await flushMicrotasks();
+    await flushMacrotask();
     assert.equal(undatedInput.value, "");
     assert.equal(undatedInput.disabled, false);
 
@@ -512,14 +264,14 @@ test("Issue #22: failed due date edits and clears rollback value and restore con
     mode = "true";
     datedInput.value = "2027-01-20";
     await datedInput.dispatch("change");
-    await flushMicrotasks();
+    await flushMacrotask();
     assert.equal(datedInput.value, "2027-01-20");
     assert.equal(datedInput.disabled, false);
     assert.equal(clearBtn.disabled, false);
 
     undatedInput.value = "2027-01-25";
     await undatedInput.dispatch("change");
-    await flushMicrotasks();
+    await flushMacrotask();
     assert.equal(undatedInput.value, "2027-01-25");
     assert.equal(undatedInput.disabled, false);
 
@@ -695,7 +447,7 @@ test("Issue #61: tidy button catches rejected write and notifies user", async ()
     const tidyBtn = container.querySelector(".sh-hw-ruler").querySelector(".sh-btn-pine");
     assert.ok(tidyBtn);
     await tidyBtn.dispatch("click");
-    await flushMicrotasks();
+    await flushMacrotask();
 
     assert.equal(notifications.length, 1);
     assert.match(notifications[0].msg, /整理失败：vault write failed/);
@@ -774,7 +526,7 @@ test("Issue #61: quick-add form catches rejected write, notifies user, and prese
       assert.equal(form.querySelectorAll("input").length, 5);
 
       await form.dispatch("submit");
-      await flushMicrotasks();
+      await flushMacrotask();
 
       assert.equal(notifications.length, 1);
       assert.match(notifications[0].msg, /新增作业失败：disk full/);
@@ -786,7 +538,7 @@ test("Issue #61: quick-add form catches rejected write, notifies user, and prese
       // Returning false without rejecting should not trigger duplicate failure toast from the view
       mode = "false";
       await form.dispatch("submit");
-      await flushMicrotasks();
+      await flushMacrotask();
       assert.equal(notifications.length, 1);
       assert.equal(uiState.hwAddOpen, true);
       assert.deepEqual(uiState.hwDraft, draft);

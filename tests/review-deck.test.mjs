@@ -1,138 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
+import { createMockElement, installMockDom } from "./helpers/mock-dom.mjs";
+import { installObsidianMock } from "./helpers/mock-obsidian.mjs";
 
-// ---- Mock obsidian module BEFORE importing ReviewDeck.js ----
-const notices = [];
-
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === "obsidian") {
-      return { url: "mock:obsidian", shortCircuit: true };
-    }
-    return nextResolve(specifier, context);
-  },
-  load(url, context, nextLoad) {
-    if (url === "mock:obsidian") {
-      return {
-        format: "module",
-        shortCircuit: true,
-        source: `
-          export class Notice {
-            constructor(message, timeout) {
-              globalThis.__STUDY_HUB_TEST_NOTICES__.push({ message, timeout });
-            }
-          }
-          export class Component {
-            load() {}
-            unload() {}
-          }
-          export const MarkdownRenderer = {
-            render: async (_app, md, container) => {
-              if (container) container.textContent = String(md || "");
-            },
-          };
-        `,
-      };
-    }
-    return nextLoad(url, context);
+const { notices, clearNotices: flushNotices } = installObsidianMock({
+  onRender: async (_app, md, container) => {
+    if (container) container.textContent = String(md || "");
   },
 });
-
-globalThis.__STUDY_HUB_TEST_NOTICES__ = notices;
-
-// ---- Lightweight DOM mock ----
-class FakeElement {
-  constructor(tagName) {
-    this.tagName = String(tagName || "div").toUpperCase();
-    this.className = "";
-    this._innerHTML = "";
-    this.textContent = "";
-    this.value = "";
-    this.type = "";
-    this.placeholder = "";
-    this.min = "";
-    this.max = "";
-    this.step = "";
-    this.selected = false;
-    this.disabled = false;
-    this.children = [];
-    this.listeners = new Map();
-  }
-
-  get innerHTML() {
-    return this._innerHTML;
-  }
-
-  set innerHTML(val) {
-    this._innerHTML = String(val ?? "");
-  }
-
-  appendChild(child) {
-    if (child) this.children.push(child);
-    return child;
-  }
-
-  addEventListener(event, handler) {
-    if (!this.listeners.has(event)) {
-      this.listeners.set(event, []);
-    }
-    this.listeners.get(event).push(handler);
-  }
-
-  trigger(event) {
-    const handlers = this.listeners.get(event) || [];
-    const results = handlers.map((fn) => fn({ target: this, currentTarget: this }));
-    return Promise.all(results);
-  }
-
-  get label() {
-    return this.textContent || this._innerHTML;
-  }
-
-  findAll(predicate, acc = []) {
-    if (predicate(this)) acc.push(this);
-    for (const child of this.children) {
-      if (child instanceof FakeElement) {
-        child.findAll(predicate, acc);
-      }
-    }
-    return acc;
-  }
-
-  findButtonByText(text) {
-    const found = this.findAll(
-      (node) => node.tagName === "BUTTON" && node.label.includes(text)
-    );
-    assert.equal(found.length, 1, `expected exactly 1 button matching "${text}", got ${found.length}`);
-    return found[0];
-  }
-
-  findInput() {
-    const found = this.findAll((node) => node.tagName === "INPUT");
-    assert.equal(found.length, 1, `expected exactly 1 input, got ${found.length}`);
-    return found[0];
-  }
-}
-
-globalThis.document = {
-  createElement(tag) {
-    return new FakeElement(tag);
-  },
-  body: {
-    classList: {
-      contains: () => false,
-    },
-  },
-};
+installMockDom();
 
 const { renderReviewDeck } = await import("../src/views/ReviewDeck.js");
 const { patchChildren } = await import("../src/domPatch.js");
 const obsidianApi = await import("obsidian");
-
-function flushNotices() {
-  notices.length = 0;
-}
 
 function createQuestions(ids) {
   return ids.map((id, i) => ({
@@ -203,7 +83,7 @@ function createQuizHarness({ ids, initialStates, index, filter = "wrong", markQu
     startQuiz() {},
   };
 
-  const container = new FakeElement("div");
+  const container = createMockElement("div");
   renderReviewDeck(container, store, uiState, callbacks, obsidianApi);
 
   const buttons = {
@@ -267,7 +147,7 @@ function createMockTimerHarness({ mockTimer, recordMockRun, clearMockTimer, mock
     startQuiz() {},
   };
 
-  const container = new FakeElement("div");
+  const container = createMockElement("div");
   renderReviewDeck(container, store, uiState, callbacks, obsidianApi);
 
   return {
@@ -600,7 +480,7 @@ function renderQuizMetaHtml(stateValue, { hasEntry = true } = {}) {
   const progressQuestions = hasEntry ? { Q1: { state: stateValue, attempts: 1 } } : {};
   const store = makeQuizStore({ questions: progressQuestions });
   const uiState = makeQuizUiState({ questions, revealed: false });
-  const container = new FakeElement("div");
+  const container = createMockElement("div");
   renderReviewDeck(
     container,
     store,
@@ -680,7 +560,7 @@ function createMarkdownRenderHarness(renderFn, { revealed = true } = {}) {
     Component: obsidianApi.Component,
     MarkdownRenderer: { render: renderFn },
   };
-  const container = new FakeElement("div");
+  const container = createMockElement("div");
   renderReviewDeck(
     container,
     store,
@@ -809,222 +689,13 @@ test("ReviewDeck #44: handles undefined return from MarkdownRenderer.render clea
 
 // ---- Issue #58: mock timer bar morph reuse & live state / live DOM reads ----
 
-class MorphElement {
-  constructor(tag) {
-    this.nodeType = 1;
-    this.tagName = String(tag || "div").toUpperCase();
-    this.parentNode = null;
-    this.children = [];
-    this.childNodes = [];
-    this._attrs = new Map();
-    this.dataset = {};
-    this._text = "";
-    this._innerHTML = "";
-    this.type = "";
-    this.value = "";
-    this.checked = false;
-    this.disabled = false;
-    this.open = false;
-    this.placeholder = "";
-    this.min = "";
-    this.max = "";
-    this.step = "";
-    this._listeners = new Map();
-    this.listenerAddCount = 0;
-  }
-
-  get parentElement() {
-    return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null;
-  }
-
-  get className() {
-    return this._attrs.get("class") || "";
-  }
-  set className(v) {
-    if (v) this._attrs.set("class", String(v));
-    else this._attrs.delete("class");
-  }
-
-  get innerHTML() {
-    return this._innerHTML || this._text;
-  }
-  set innerHTML(v) {
-    const s = String(v ?? "");
-    this._innerHTML = s;
-    this._text = s;
-    this.children = [];
-    this.childNodes = [];
-  }
-
-  get textContent() {
-    if (this.children.length === 0) return this._text;
-    return this.children.map((c) => c.textContent).join("");
-  }
-  set textContent(v) {
-    const s = String(v ?? "");
-    this._text = s;
-    this._innerHTML = "";
-    this.children = [];
-    this.childNodes = [];
-  }
-
-  get attributes() {
-    return Array.from(this._attrs.entries()).map(([name, value]) => ({ name, value }));
-  }
-
-  get firstElementChild() {
-    return this.children[0] || null;
-  }
-
-  get nextElementSibling() {
-    if (!this.parentNode) return null;
-    const idx = this.parentNode.children.indexOf(this);
-    return idx >= 0 ? (this.parentNode.children[idx + 1] || null) : null;
-  }
-
-  get lastChild() {
-    return this.childNodes[this.childNodes.length - 1] || null;
-  }
-
-  setAttribute(name, val) {
-    const s = String(val);
-    this._attrs.set(name, s);
-    if (name === "data-key") this.dataset.key = s;
-  }
-  getAttribute(name) {
-    return this._attrs.has(name) ? this._attrs.get(name) : null;
-  }
-  hasAttribute(name) {
-    return this._attrs.has(name);
-  }
-  removeAttribute(name) {
-    this._attrs.delete(name);
-    if (name === "data-key") delete this.dataset.key;
-  }
-
-  _detach(node) {
-    if (node.parentNode) {
-      const p = node.parentNode;
-      p.children = p.children.filter((c) => c !== node);
-      p.childNodes = p.childNodes.filter((c) => c !== node);
-      node.parentNode = null;
-    }
-  }
-
-  appendChild(child) {
-    if (!child) return child;
-    this._detach(child);
-    child.parentNode = this;
-    this.children.push(child);
-    this.childNodes.push(child);
-    return child;
-  }
-
-  insertBefore(child, refNode) {
-    this._detach(child);
-    child.parentNode = this;
-    if (!refNode) {
-      this.children.push(child);
-      this.childNodes.push(child);
-      return child;
-    }
-    const idx = this.children.indexOf(refNode);
-    if (idx === -1) {
-      this.children.push(child);
-      this.childNodes.push(child);
-    } else {
-      this.children.splice(idx, 0, child);
-      this.childNodes.splice(idx, 0, child);
-    }
-    return child;
-  }
-
-  replaceChild(next, cur) {
-    const idx = this.childNodes.indexOf(cur);
-    if (idx === -1) return this.appendChild(next);
-    this._detach(next);
-    cur.parentNode = null;
-    next.parentNode = this;
-    this.childNodes[idx] = next;
-    this.children = this.childNodes.filter((n) => n.nodeType === 1);
-    return cur;
-  }
-
-  remove() {
-    this._detach(this);
-  }
-
-  isEqualNode(other) {
-    if (!other || this.tagName !== other.tagName) return false;
-    if (this._attrs.size !== other._attrs.size) return false;
-    for (const [k, v] of this._attrs.entries()) {
-      if (other._attrs.get(k) !== v) return false;
-    }
-    if (this._innerHTML !== other._innerHTML) return false;
-    if (this.children.length !== other.children.length) return false;
-    if (this.children.length === 0) return this._text === other._text;
-    for (let i = 0; i < this.children.length; i++) {
-      if (!this.children[i].isEqualNode(other.children[i])) return false;
-    }
-    return true;
-  }
-
-  addEventListener(type, fn) {
-    this.listenerAddCount++;
-    if (!this._listeners.has(type)) this._listeners.set(type, []);
-    this._listeners.get(type).push(fn);
-  }
-
-  trigger(type) {
-    const handlers = this._listeners.get(type) || [];
-    return Promise.all(handlers.map((fn) => fn({ target: this, currentTarget: this })));
-  }
-
-  findAll(predicate, acc = []) {
-    if (predicate(this)) acc.push(this);
-    for (const child of this.children) {
-      child.findAll(predicate, acc);
-    }
-    return acc;
-  }
-
-  querySelector(selector) {
-    const tag = String(selector || "").trim().toUpperCase();
-    for (const child of this.children) {
-      if (child.tagName === tag) return child;
-      const nested = child.querySelector(selector);
-      if (nested) return nested;
-    }
-    return null;
-  }
-
-  findButtonByText(text) {
-    const found = this.findAll(
-      (node) => node.tagName === "BUTTON" && node.textContent.includes(text)
-    );
-    assert.equal(found.length, 1, `expected exactly 1 button matching "${text}", got ${found.length}`);
-    return found[0];
-  }
-
-  findInput() {
-    const found = this.findAll((node) => node.tagName === "INPUT");
-    assert.equal(found.length, 1, `expected exactly 1 input, got ${found.length}`);
-    return found[0];
-  }
-}
-
 function createMorphReviewHarness(t, { mockTimer, courses = [], mockRuns = [], recordMockRun, clearMockTimer, openFile } = {}) {
-  const prevDoc = globalThis.document;
-  globalThis.document = {
-    activeElement: null,
-    createElement: (tag) => new MorphElement(tag),
-    body: { classList: { contains: () => false } },
-  };
+  const dom = installMockDom();
   t.after(() => {
-    globalThis.document = prevDoc;
+    dom.restore();
   });
 
-  const liveContainer = new MorphElement("div");
+  const liveContainer = createMockElement("div");
   const openedFiles = [];
   const timerUpdates = [];
   const recordedRuns = [];
@@ -1097,7 +768,7 @@ function createMorphReviewHarness(t, { mockTimer, courses = [], mockRuns = [], r
   };
 
   function rerender() {
-    const scratch = new MorphElement("div");
+    const scratch = createMockElement("div");
     renderReviewDeck(scratch, store, uiState, callbacks, obsidianApi);
     patchChildren(liveContainer, scratch.children);
   }

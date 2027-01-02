@@ -1,111 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
+import { createMockElement, installMockDom, withMockDom } from "./helpers/mock-dom.mjs";
+import { installObsidianMock } from "./helpers/mock-obsidian.mjs";
 
-const notices = [];
-globalThis.__studyHubTestNotices = notices;
-
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === "obsidian") {
-      return { url: "data:text/javascript," + encodeURIComponent(`
-        export class Notice {
-          constructor(message, timeout) {
-            globalThis.__studyHubTestNotices.push({ message: String(message), timeout });
-          }
-        }
-      `), shortCircuit: true };
-    }
-    return nextResolve(specifier, context);
-  },
-});
-
-class FakeElement {
-  constructor(tagName) {
-    this.tagName = String(tagName).toUpperCase();
-    this.className = "";
-    this._innerHTML = "";
-    this.value = "";
-    this.type = "";
-    this.placeholder = "";
-    this.disabled = false;
-    this.open = false;
-    this.children = [];
-    this._listeners = new Map();
-    this.classList = {
-      contains: (cls) => this.className.split(/\s+/).includes(cls),
-    };
-  }
-
-  get innerHTML() {
-    return this._innerHTML;
-  }
-
-  set innerHTML(val) {
-    this._innerHTML = String(val || "");
-    this.children = [];
-    if (this._innerHTML.includes("<button")) {
-      const m = this._innerHTML.match(/<button[^>]*class="([^"]*)"[^>]*>/);
-      const btn = new FakeElement("button");
-      btn.className = m ? m[1] : "";
-      this.children.push(btn);
-    }
-  }
-
-  appendChild(child) {
-    this.children.push(child);
-    return child;
-  }
-
-  addEventListener(type, fn) {
-    if (!this._listeners.has(type)) this._listeners.set(type, []);
-    this._listeners.get(type).push(fn);
-  }
-
-  async trigger(type, event = {}) {
-    const list = this._listeners.get(type) || [];
-    const results = [];
-    for (const fn of list) {
-      results.push(await fn({ preventDefault() {}, ...event }));
-    }
-    return results;
-  }
-
-  querySelectorAll(selector) {
-    const out = [];
-    const match = (node) => {
-      if (selector.startsWith(".")) {
-        return node.classList.contains(selector.slice(1));
-      }
-      return node.tagName === selector.toUpperCase();
-    };
-    const walk = (node) => {
-      for (const ch of node.children) {
-        if (match(ch)) out.push(ch);
-        walk(ch);
-      }
-    };
-    walk(this);
-    return out;
-  }
-
-  querySelector(selector) {
-    return this.querySelectorAll(selector)[0] || null;
-  }
-}
-
-globalThis.document = {
-  createElement: (tag) => new FakeElement(tag),
-  body: new FakeElement("body"),
-};
-globalThis.window = { innerWidth: 1280 };
+const { notices, clearNotices } = installObsidianMock();
+installMockDom({ innerWidth: 1280 });
 
 const { renderProfileStudio } = await import("../src/views/ProfileStudio.js");
 const { patchChildren } = await import("../src/domPatch.js");
-
-function clearNotices() {
-  notices.length = 0;
-}
 
 function createDeferred() {
   let resolve;
@@ -164,7 +66,7 @@ function setupProposal({ readFailedPaths, approve, dismiss } = {}) {
   const store = createMockStore({}, { readFailedPaths });
   if (approve) store.approveProposal = approve;
   if (dismiss) store.dismissProposal = dismiss;
-  const container = new FakeElement("div");
+  const container = createMockElement("div");
   renderProfileStudio(container, store, { shellWidth: 1280 });
   const propBtns = container.querySelector(".sh-proposal").querySelectorAll("button");
   return { store, container, propBtns };
@@ -239,7 +141,7 @@ test("Issue #7: budget, tag editors, and milestones handle false/reject/success 
     clearNotices();
     let store = createMockStore();
     store.savePreferences = async () => false;
-    let container = new FakeElement("div");
+    let container = createMockElement("div");
     renderProfileStudio(container, store, { shellWidth: 1280 });
     const inputs = container.querySelector(".sh-form-grid").querySelectorAll("input");
     const saveBtn = container.querySelector(".sh-ctrl-body").children[1];
@@ -364,7 +266,7 @@ test("Issue #14: delayed saves guard re-entry and read latest preferences instea
     return ok;
   };
 
-  const container = new FakeElement("div");
+  const container = createMockElement("div");
   renderProfileStudio(container, store, { shellWidth: 1280 });
   const tagBlocks = findTagBlocks(container);
 
@@ -471,255 +373,8 @@ test("Issue #14: delayed saves guard re-entry and read latest preferences instea
   assert.equal(propBtns[1].disabled, false);
 });
 
-function createMorphDom() {
-  function makeText(str) {
-    const t = {
-      nodeType: 3,
-      textContent: String(str ?? ""),
-      parentNode: null,
-      remove() {
-        if (t.parentNode) t.parentNode.removeChild(t);
-      },
-      isEqualNode(other) {
-        return Boolean(other && other.nodeType === 3 && other.textContent === t.textContent);
-      },
-    };
-    return t;
-  }
-
-  function makeEl(tag) {
-    const attrs = new Map();
-    const listeners = new Map();
-    let innerHtml = "";
-    let idVal = "";
-
-    const el = {
-      nodeType: 1,
-      tagName: String(tag).toUpperCase(),
-      className: "",
-      type: "",
-      value: "",
-      placeholder: "",
-      disabled: false,
-      open: false,
-      parentNode: null,
-      childNodes: [],
-      classList: {
-        contains: (cls) => el.className.split(/\s+/).filter(Boolean).includes(cls),
-      },
-      get id() {
-        return idVal;
-      },
-      set id(v) {
-        idVal = String(v ?? "");
-        attrs.set("id", idVal);
-      },
-      get children() {
-        return el.childNodes.filter((n) => n.nodeType === 1);
-      },
-      get firstChild() {
-        return el.childNodes[0] || null;
-      },
-      get lastChild() {
-        return el.childNodes[el.childNodes.length - 1] || null;
-      },
-      get firstElementChild() {
-        return el.childNodes.find((n) => n.nodeType === 1) || null;
-      },
-      get nextElementSibling() {
-        if (!el.parentNode) return null;
-        const sibs = el.parentNode.childNodes;
-        let idx = sibs.indexOf(el);
-        if (idx < 0) return null;
-        for (idx += 1; idx < sibs.length; idx++) {
-          if (sibs[idx].nodeType === 1) return sibs[idx];
-        }
-        return null;
-      },
-      get attributes() {
-        const list = [];
-        for (const [name, value] of attrs.entries()) {
-          list.push({ name, value });
-        }
-        return list;
-      },
-      setAttribute(name, val) {
-        const s = String(val);
-        attrs.set(name, s);
-        if (name === "class") el.className = s;
-        if (name === "id") idVal = s;
-      },
-      getAttribute(name) {
-        return attrs.has(name) ? attrs.get(name) : null;
-      },
-      hasAttribute(name) {
-        return attrs.has(name);
-      },
-      removeAttribute(name) {
-        attrs.delete(name);
-        if (name === "class") el.className = "";
-        if (name === "id") idVal = "";
-      },
-      get innerHTML() {
-        return innerHtml;
-      },
-      set innerHTML(val) {
-        innerHtml = String(val ?? "");
-        for (const c of el.childNodes) c.parentNode = null;
-        el.childNodes = [];
-        const btnMatch = innerHtml.match(/^(.*?)<button([^>]*)>([\s\S]*?)<\/button>(.*)$/);
-        if (btnMatch) {
-          const [, before, attrStr, btnText, after] = btnMatch;
-          if (before) el.appendChild(makeText(before));
-          const btn = makeEl("button");
-          const clsMatch = attrStr.match(/class="([^"]*)"/);
-          if (clsMatch) {
-            btn.className = clsMatch[1];
-            btn.setAttribute("class", clsMatch[1]);
-          }
-          const ariaMatch = attrStr.match(/aria-label="([^"]*)"/);
-          if (ariaMatch) btn.setAttribute("aria-label", ariaMatch[1]);
-          btn.textContent = btnText;
-          el.appendChild(btn);
-          if (after) el.appendChild(makeText(after));
-        } else if (innerHtml) {
-          el.appendChild(makeText(innerHtml));
-        }
-      },
-      get textContent() {
-        return el.childNodes.map((n) => n.textContent).join("");
-      },
-      set textContent(val) {
-        for (const c of el.childNodes) c.parentNode = null;
-        el.childNodes = [];
-        innerHtml = String(val ?? "");
-        if (innerHtml) el.appendChild(makeText(innerHtml));
-      },
-      appendChild(child) {
-        if (!child) return child;
-        if (child.parentNode) child.parentNode.removeChild(child);
-        child.parentNode = el;
-        el.childNodes.push(child);
-        return child;
-      },
-      insertBefore(child, ref) {
-        if (!child) return child;
-        if (child.parentNode) child.parentNode.removeChild(child);
-        if (!ref) return el.appendChild(child);
-        const idx = el.childNodes.indexOf(ref);
-        if (idx === -1) return el.appendChild(child);
-        child.parentNode = el;
-        el.childNodes.splice(idx, 0, child);
-        return child;
-      },
-      replaceChild(next, cur) {
-        const idx = el.childNodes.indexOf(cur);
-        if (idx === -1) return cur;
-        if (next.parentNode) next.parentNode.removeChild(next);
-        cur.parentNode = null;
-        next.parentNode = el;
-        el.childNodes[idx] = next;
-        return cur;
-      },
-      removeChild(child) {
-        const idx = el.childNodes.indexOf(child);
-        if (idx >= 0) {
-          el.childNodes.splice(idx, 1);
-          child.parentNode = null;
-        }
-        return child;
-      },
-      remove() {
-        if (el.parentNode) el.parentNode.removeChild(el);
-      },
-      isEqualNode(other) {
-        if (!other || other.nodeType !== 1 || other.tagName !== el.tagName) return false;
-        if (other.className !== el.className) return false;
-        if (other.innerHTML !== el.innerHTML && el.childNodes.length === 0 && other.childNodes.length === 0) return false;
-        const aAttrs = el.attributes.sort((x, y) => x.name.localeCompare(y.name));
-        const bAttrs = other.attributes.sort((x, y) => x.name.localeCompare(y.name));
-        if (aAttrs.length !== bAttrs.length) return false;
-        for (let i = 0; i < aAttrs.length; i++) {
-          if (aAttrs[i].name !== bAttrs[i].name || aAttrs[i].value !== bAttrs[i].value) return false;
-        }
-        if (el.childNodes.length !== other.childNodes.length) return false;
-        for (let i = 0; i < el.childNodes.length; i++) {
-          if (!el.childNodes[i].isEqualNode(other.childNodes[i])) return false;
-        }
-        return true;
-      },
-      matches(selector) {
-        if (selector.startsWith(".")) return el.classList.contains(selector.slice(1));
-        if (selector.startsWith("#")) return el.id === selector.slice(1);
-        return el.tagName === selector.toUpperCase();
-      },
-      closest(selector) {
-        let cur = el;
-        while (cur && cur.nodeType === 1) {
-          if (cur.matches(selector)) return cur;
-          cur = cur.parentNode;
-        }
-        return null;
-      },
-      querySelectorAll(selector) {
-        const out = [];
-        const walk = (node) => {
-          for (const ch of node.children) {
-            if (ch.matches(selector)) out.push(ch);
-            walk(ch);
-          }
-        };
-        walk(el);
-        return out;
-      },
-      querySelector(selector) {
-        return el.querySelectorAll(selector)[0] || null;
-      },
-      addEventListener(type, fn) {
-        if (!listeners.has(type)) listeners.set(type, []);
-        listeners.get(type).push(fn);
-      },
-      async trigger(type, event = {}) {
-        const list = listeners.get(type) || [];
-        let prevented = false;
-        const evObj = {
-          currentTarget: el,
-          preventDefault() {
-            prevented = true;
-          },
-          ...event,
-        };
-        const promises = [];
-        for (const fn of list) {
-          promises.push(fn(evObj));
-        }
-        // Mirror real browser DOM: currentTarget is cleared after synchronous dispatch
-        evObj.currentTarget = null;
-        await Promise.all(promises);
-        return { prevented };
-      },
-    };
-    return el;
-  }
-
-  const body = makeEl("body");
-  return {
-    createElement: (tag) => makeEl(tag),
-    getElementById: (id) => body.querySelector(`#${id}`),
-    body,
-    activeElement: null,
-  };
-}
-
 function withMorphDom(fn) {
-  const prevDoc = globalThis.document;
-  const dom = createMorphDom();
-  globalThis.document = dom;
-  return Promise.resolve()
-    .then(() => fn(dom))
-    .finally(() => {
-      globalThis.document = prevDoc;
-    });
+  return withMockDom(({ doc }) => fn(doc));
 }
 
 function rerenderWithMorph(container, store, uiState) {
