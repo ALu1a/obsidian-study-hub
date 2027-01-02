@@ -149,7 +149,7 @@ class StudyHubShell {
 
     this.render();
     this._renderUndoBar();
-    if (!this.store.state.loaded) {
+    if (!this.store.state.loaded && !this.store._refreshing) {
       this.store.refresh();
     }
   }
@@ -740,26 +740,45 @@ export default class StudyHubPlugin extends Plugin {
     this.registerEvent(this.app.workspace.on("file-open", () => this._syncClozeLeafClasses()));
     this.registerEvent(this.app.workspace.on("layout-change", () => this._syncClozeLeafClasses()));
 
-    // 监听四模块文件及元数据缓存变更自动防抖刷新
-    const watchedPath = (p) =>
+    // 监听四模块文件及元数据缓存变更自动防抖刷新（区分数据事件与结构事件，避免无关笔记与 resolved 风暴）
+    const isDataWatchedPath = (p) =>
       typeof p === "string" && (
-        p.startsWith("考研/") ||
-        p.startsWith("复习/") ||
         p === "作业/00-作业索引.md" ||
-        p.startsWith("日报/")
+        p === "复习/data/study-progress.json" ||
+        p === "考研/data/kaoyan-state.json" ||
+        p === "日报/data/opportunities.json" ||
+        p === "日报/data/preferences.json" ||
+        p === "日报/data/profile-snapshot.json" ||
+        p === "日报/data/insights.json" ||
+        (!p.startsWith("复习/归档/") && /^复习\/[^/]+\/00_课程档案\.md$/.test(p)) ||
+        (!p.startsWith("复习/归档/") && /^复习\/[^/]+\/questions\/.*(?:刷题总汇|全真模拟卷).*\.md$/.test(p)) ||
+        /^日报\/(?:归档\/)?\d{4}-\d{2}-\d{2}_每日简报.*\.md$/.test(p)
       );
-    this.registerEvent(this.app.vault.on("modify", (f) => { if (watchedPath(f?.path)) this.store.scheduleRefresh(220, f.path); }));
-    this.registerEvent(this.app.vault.on("create", (f) => { if (watchedPath(f?.path)) this.store.scheduleRefresh(220, f.path); }));
-    this.registerEvent(this.app.vault.on("delete", (f) => { if (watchedPath(f?.path)) this.store.scheduleRefresh(220, f.path); }));
+    const isStructuralWatchedPath = (p) =>
+      typeof p === "string" && (
+        isDataWatchedPath(p) ||
+        (!p.startsWith("复习/归档/") && /^复习\/[^/]+\/notes\/.*\.md$/.test(p)) ||
+        p.startsWith("考研/weekly/")
+      );
+    this.registerEvent(this.app.vault.on("modify", (f) => { if (isDataWatchedPath(f?.path)) this.store.scheduleRefresh(220, f.path); }));
+    this.registerEvent(this.app.vault.on("create", (f) => { if (isStructuralWatchedPath(f?.path)) this.store.scheduleRefresh(220, f.path); }));
+    this.registerEvent(this.app.vault.on("delete", (f) => { if (isStructuralWatchedPath(f?.path)) this.store.scheduleRefresh(220, f.path); }));
     this.registerEvent(this.app.vault.on("rename", (f, oldPath) => {
-      if (watchedPath(f?.path)) this.store.scheduleRefresh(220, f.path);
-      else if (watchedPath(oldPath)) this.store.scheduleRefresh(220, oldPath);
+      if (isStructuralWatchedPath(f?.path)) this.store.scheduleRefresh(220, f.path);
+      if (isStructuralWatchedPath(oldPath)) this.store.scheduleRefresh(220, oldPath);
     }));
     this.registerEvent(this.app.metadataCache.on("changed", (f) => {
-      if (watchedPath(f?.path)) this.store.scheduleRefresh(220, f.path);
+      if (isDataWatchedPath(f?.path)) this.store.scheduleRefresh(220, f.path);
     }));
     this.registerEvent(this.app.metadataCache.on("resolved", () => {
-      this.store.scheduleRefresh(220);
+      if (!this.store.state.loaded) {
+        this.store.scheduleRefresh(220);
+        return;
+      }
+      if (this.store._needsResolvedRefresh) {
+        const domains = this.store.consumeResolvedDomains();
+        this.store.scheduleRefresh(220, null, domains, { fromResolved: true });
+      }
     }));
 
     // 全局单例 1s 模考倒计时 ticker 与 60s 跨午夜刷新

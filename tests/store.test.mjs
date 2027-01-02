@@ -987,3 +987,118 @@ test("Issue #41: active __plugin_data__ write does not block external vault refr
   await pluginWritePromise;
   assert.equal(store._pendingRefreshTimer, armedTimer, "__plugin_data__ write end must not reset pending vault refresh timer");
 });
+
+test("PR2: scoped refresh on opportunities.json skips getMarkdownFiles and unrelated domain reads", async (t) => {
+  const mock = createMockObsidianApp({
+    "作业/00-作业索引.md": VALID_HW_INDEX,
+    "复习/data/study-progress.json": JSON.stringify({ schema_version: 1, questions: {}, mockRuns: [] }),
+    "考研/data/kaoyan-state.json": JSON.stringify({ schema_version: 1, weeks: [] }),
+    "日报/data/opportunities.json": JSON.stringify({ opportunities: [{ id: "o1", name: "机会一", status: "inbox" }] }),
+    "日报/data/preferences.json": JSON.stringify({ weekly_hours_cap: 6 }),
+    "日报/data/profile-snapshot.json": JSON.stringify({ profile_updated: "2027-01-01" }),
+    "日报/data/insights.json": JSON.stringify({ proposals: [] }),
+    "复习/高数/00_课程档案.md": "# 高数",
+    "日报/2027-01-01_每日简报.md": "# 日报",
+  });
+
+  const store = new StudyHubStore(mock.app);
+  t.after(() => store.dispose());
+  await store.refresh();
+
+  // Instrument I/O counters after initial load
+  const io = {
+    getMarkdownFiles: 0,
+    getAbstractFileByPath: [],
+    adapterExists: [],
+    adapterRead: [],
+  };
+  const origGetMd = mock.app.vault.getMarkdownFiles.bind(mock.app.vault);
+  const origGetAbs = mock.app.vault.getAbstractFileByPath.bind(mock.app.vault);
+  const origExists = mock.app.vault.adapter.exists.bind(mock.app.vault.adapter);
+  const origRead = mock.app.vault.adapter.read.bind(mock.app.vault.adapter);
+  mock.app.vault.getMarkdownFiles = () => { io.getMarkdownFiles++; return origGetMd(); };
+  mock.app.vault.getAbstractFileByPath = (p) => { io.getAbstractFileByPath.push(p); return origGetAbs(p); };
+  mock.app.vault.adapter.exists = async (p) => { io.adapterExists.push(p); return origExists(p); };
+  mock.app.vault.adapter.read = async (p) => { io.adapterRead.push(p); return origRead(p); };
+
+  mock.files.set(
+    "日报/data/opportunities.json",
+    JSON.stringify({ opportunities: [{ id: "o2", name: "机会二", status: "active" }] })
+  );
+
+  store.scheduleRefresh(20, "日报/data/opportunities.json");
+  await new Promise(r => setTimeout(r, 60));
+
+  assert.deepEqual(store.state.opportunities.map(o => o.id), ["o2"]);
+  assert.equal(io.getMarkdownFiles, 0, "opp scoped refresh must not scan markdown files");
+  assert.equal(io.getAbstractFileByPath.includes("作业/00-作业索引.md"), false, "must not read homework index");
+  assert.equal(io.adapterRead.includes("考研/data/kaoyan-state.json"), false, "must not read kaoyan-state.json");
+  assert.equal(io.adapterRead.includes("复习/data/study-progress.json"), false, "must not read study-progress.json");
+  assert.equal(io.adapterRead.includes("日报/data/opportunities.json"), true);
+});
+
+test("PR2: scheduleRefresh accumulates dirty domains and overlapping scoped refreshes both commit", async (t) => {
+  const mock = createMockObsidianApp({
+    "作业/00-作业索引.md": VALID_HW_INDEX,
+    "复习/data/study-progress.json": JSON.stringify({ schema_version: 1, questions: {}, mockRuns: [] }),
+    "考研/data/kaoyan-state.json": JSON.stringify({ schema_version: 1, active_week_id: "W01", weeks: [] }),
+    "日报/data/opportunities.json": JSON.stringify({ opportunities: [{ id: "o1", status: "inbox" }] }),
+  });
+
+  const store = new StudyHubStore(mock.app);
+  t.after(() => store.dispose());
+  await store.refresh();
+
+  // 1) Accumulate dirty domains across two events within debounce window
+  let getMdCalls = 0;
+  const origGetMd = mock.app.vault.getMarkdownFiles.bind(mock.app.vault);
+  mock.app.vault.getMarkdownFiles = () => { getMdCalls++; return origGetMd(); };
+
+  mock.files.set("日报/data/opportunities.json", JSON.stringify({ opportunities: [{ id: "o-merged", status: "inbox" }] }));
+  mock.files.set("考研/data/kaoyan-state.json", JSON.stringify({ schema_version: 1, active_week_id: "W02", weeks: [] }));
+
+  store.scheduleRefresh(30, "日报/data/opportunities.json");
+  store.scheduleRefresh(30, "考研/data/kaoyan-state.json");
+  await new Promise(r => setTimeout(r, 80));
+
+  assert.deepEqual(store.state.opportunities.map(o => o.id), ["o-merged"]);
+  assert.equal(store.state.kaoyanState.active_week_id, "W02");
+  assert.equal(getMdCalls, 0, "opp + kaoyan scoped refresh must not scan markdown files");
+
+  // 2) Overlapping direct scoped refreshes for disjoint domains both commit
+  let releaseOpp;
+  const oppGate = new Promise(resolve => { releaseOpp = resolve; });
+  mock.hooks.onRead = async (p, raw) => {
+    if (p === "日报/data/opportunities.json") await oppGate;
+    return raw;
+  };
+  mock.files.set("日报/data/opportunities.json", JSON.stringify({ opportunities: [{ id: "o-slow", status: "active" }] }));
+  mock.files.set("考研/data/kaoyan-state.json", JSON.stringify({ schema_version: 1, active_week_id: "W03", weeks: [] }));
+
+  const oppRefresh = store.refresh(["opp"]);
+  const kyRefresh = store.refresh(["kaoyan"]);
+  assert.equal(await kyRefresh, true);
+  assert.equal(store.state.kaoyanState.active_week_id, "W03");
+
+  releaseOpp();
+  assert.equal(await oppRefresh, true);
+  assert.deepEqual(store.state.opportunities.map(o => o.id), ["o-slow"]);
+  assert.equal(store.state.kaoyanState.active_week_id, "W03");
+
+  // 3) dispose() during in-flight refresh returns false and does not emit
+  let releaseDispose;
+  const disposeGate = new Promise(resolve => { releaseDispose = resolve; });
+  mock.hooks.onRead = async (p, raw) => {
+    if (p === "日报/data/opportunities.json") await disposeGate;
+    return raw;
+  };
+  mock.files.set("日报/data/opportunities.json", JSON.stringify({ opportunities: [{ id: "o-after-dispose", status: "active" }] }));
+  let emits = 0;
+  store.subscribe(() => { emits++; });
+  const inFlight = store.refresh(["opp"]);
+  store.dispose();
+  releaseDispose();
+  assert.equal(await inFlight, false);
+  assert.equal(emits, 0);
+  assert.deepEqual(store.state.opportunities.map(o => o.id), ["o-slow"]);
+});

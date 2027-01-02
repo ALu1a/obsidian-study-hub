@@ -104,6 +104,33 @@ function undoTidyInMd(markdown, movedItems) {
   return { changed: true, content: restoreEolAndBom(lines.join("\n"), meta) };
 }
 
+const ALL_DOMAINS = ["hw", "progress", "opp", "kaoyan", "courses", "reports"];
+
+function mapPathToDomains(changedPath) {
+  if (!changedPath || typeof changedPath !== "string") return ["all"];
+  if (changedPath === PATHS.hwIndex) return ["hw", "courses"];
+  if (changedPath === PATHS.studyProgressFile) return ["progress", "courses"];
+  if (changedPath === PATHS.kaoyanStateFile) return ["kaoyan"];
+  if (
+    changedPath === PATHS.oppFile ||
+    changedPath === PATHS.prefFile ||
+    changedPath === PATHS.snapFile ||
+    changedPath === PATHS.insightFile
+  ) {
+    return ["opp"];
+  }
+  if (/^日报\/(?:归档\/)?\d{4}-\d{2}-\d{2}_每日简报.*\.md$/.test(changedPath)) {
+    return ["reports"];
+  }
+  if (changedPath.startsWith("复习/")) {
+    return ["courses"];
+  }
+  if (changedPath.startsWith("考研/")) {
+    return ["kaoyan"];
+  }
+  return ["all"];
+}
+
 export class StudyHubStore {
   constructor(app, persistence = null) {
     this.app = app;
@@ -115,6 +142,12 @@ export class StudyHubStore {
     this._writeQueues = new Map();  // path -> Promise
     this._writingPaths = new Map(); // path -> { count, lastWriteAt }
     this._refreshGen = 0;
+    this._activeRefreshes = 0;
+    this._domainGen = { hw: 0, progress: 0, opp: 0, kaoyan: 0, courses: 0, reports: 0 };
+    this._dirtyDomains = new Set();
+    this._pendingFromResolved = false;
+    this._needsResolvedRefresh = false;
+    this._resolvedDomains = new Set();
     this._disposed = false;
     this._pendingExternalRefresh = false;
     this._pendingRefreshTimer = null;
@@ -262,6 +295,52 @@ export class StudyHubStore {
     return false;
   }
 
+  get _refreshing() {
+    return this._activeRefreshes > 0;
+  }
+
+  _addDirtyDomains(domains) {
+    if (!Array.isArray(domains) || domains.length === 0) {
+      this._dirtyDomains.add("all");
+      return;
+    }
+    for (const d of domains) {
+      this._dirtyDomains.add(d);
+    }
+  }
+
+  _consumeDirtyDomains() {
+    if (this._dirtyDomains.size === 0 || this._dirtyDomains.has("all")) {
+      this._dirtyDomains.clear();
+      return null;
+    }
+    const list = Array.from(this._dirtyDomains);
+    this._dirtyDomains.clear();
+    return list;
+  }
+
+  consumeResolvedDomains() {
+    this._needsResolvedRefresh = false;
+    const domains = Array.from(this._resolvedDomains);
+    this._resolvedDomains.clear();
+    return domains.length > 0 ? domains : ["courses", "reports"];
+  }
+
+  _flushScheduledRefresh() {
+    this._pendingExternalRefresh = false;
+    const dirty = this._consumeDirtyDomains();
+    const fromResolved = this._pendingFromResolved;
+    this._pendingFromResolved = false;
+    const opts = fromResolved ? { fromResolved: true } : null;
+    if (this.state.loaded && dirty) {
+      this.refresh(dirty, opts);
+    } else if (opts) {
+      this.refresh(null, opts);
+    } else {
+      this.refresh();
+    }
+  }
+
   _schedulePendingRefresh(delay = 450) {
     if (this._disposed || this._pendingRefreshTimer) return;
     this._pendingRefreshTimer = setTimeout(() => {
@@ -271,8 +350,7 @@ export class StudyHubStore {
         this._schedulePendingRefresh(450);
         return;
       }
-      this._pendingExternalRefresh = false;
-      this.refresh();
+      this._flushScheduledRefresh();
     }, delay);
   }
 
@@ -325,23 +403,32 @@ export class StudyHubStore {
     return run;
   }
 
-  scheduleRefresh(delay = 220, changedPath = null) {
+  scheduleRefresh(delay = 220, changedPath = null, domainsOverride = null, options = null) {
     if (this._disposed) return;
+    const domains = Array.isArray(domainsOverride) && domainsOverride.length > 0
+      ? domainsOverride
+      : mapPathToDomains(changedPath);
+    const fromResolved = Boolean(options && options.fromResolved);
     if (changedPath) {
       const rec = this._writingPaths.get(changedPath);
       const isSelf = Boolean(rec && (rec.count > 0 || Date.now() - rec.lastWriteAt < 400));
       if (isSelf) {
+        this._addDirtyDomains(domains);
+        if (fromResolved) this._pendingFromResolved = true;
+        else this._pendingFromResolved = false;
         this._pendingExternalRefresh = true;
         this._schedulePendingRefresh(450);
         return;
       }
     }
+    this._addDirtyDomains(domains);
+    if (fromResolved) this._pendingFromResolved = true;
+    else this._pendingFromResolved = false;
     if (this._refreshTimer) clearTimeout(this._refreshTimer);
     this._refreshTimer = setTimeout(() => {
       this._refreshTimer = null;
       if (this._disposed) return;
-      this._pendingExternalRefresh = false;
-      this.refresh();
+      this._flushScheduledRefresh();
     }, delay);
   }
 
@@ -451,41 +538,109 @@ export class StudyHubStore {
     this.emit();
   }
 
-  async refresh() {
+  async refresh(domains = null, options = null) {
+    const isFull =
+      !this.state.loaded ||
+      !Array.isArray(domains) ||
+      domains.length === 0 ||
+      domains.includes("all");
+    const targetDomains = new Set(isFull ? ALL_DOMAINS : domains.filter(d => ALL_DOMAINS.includes(d)));
+    if (targetDomains.size === 0) return false;
+    const fromResolved = Boolean(options && options.fromResolved);
+
     const gen = ++this._refreshGen;
-    const today = todayYMD();
-    const [hwRes, spRes, oppRes, kyRes] = await Promise.all([
-      this._loadHomeworks(false),
-      this._loadStudyProgress(false),
-      this._loadOpportunityData(false),
-      this._loadKaoyanData(false),
-    ]);
-    if (gen !== this._refreshGen) return false;
+    for (const d of targetDomains) {
+      this._domainGen[d] = gen;
+    }
+    this._activeRefreshes++;
 
-    this._applyReadErrorChanges(hwRes);
-    this._applyReadErrorChanges(spRes);
-    this._applyReadErrorChanges(oppRes);
-    this._applyReadErrorChanges(kyRes);
+    try {
+      const today = todayYMD();
+      const loadHw = targetDomains.has("hw");
+      const loadSp = targetDomains.has("progress");
+      const loadOpp = targetDomains.has("opp");
+      const loadKy = targetDomains.has("kaoyan");
+      const loadCourses = targetDomains.has("courses");
+      const loadReports = targetDomains.has("reports");
 
-    this.state.today = today;
-    this.state.homeworks = hwRes.homeworks;
-    this.state.hwLoadError = hwRes.hwLoadError;
-    this.state.studyProgress = spRes.studyProgress;
-    this.state.opportunities = oppRes.opportunities;
-    this.state.preferences = oppRes.preferences;
-    this.state.profileSnapshot = oppRes.profileSnapshot;
-    this.state.insights = oppRes.insights;
-    this.state.kaoyanState = kyRes.kaoyanState;
+      const hwP = loadHw ? this._loadHomeworks(false) : null;
+      const spP = loadSp ? this._loadStudyProgress(false) : null;
+      const oppP = loadOpp ? this._loadOpportunityData(false) : null;
+      const kyP = loadKy ? this._loadKaoyanData(false) : null;
 
-    const courseRes = await this._computeCourses();
-    if (gen !== this._refreshGen) return false;
+      const [hwRes, spRes, oppRes, kyRes] = await Promise.all([hwP, spP, oppP, kyP]);
+      if (this._disposed) return false;
 
-    this._applyReadErrorChanges(courseRes);
-    this.state.courses = courseRes.courses;
-    this._loadReportsList();
-    this.state.loaded = true;
-    this.emit();
-    return true;
+      let committed = false;
+      if (loadHw && this._domainGen.hw === gen) {
+        this._applyReadErrorChanges(hwRes);
+        this.state.homeworks = hwRes.homeworks;
+        this.state.hwLoadError = hwRes.hwLoadError;
+        committed = true;
+      }
+      if (loadSp && this._domainGen.progress === gen) {
+        this._applyReadErrorChanges(spRes);
+        this.state.studyProgress = spRes.studyProgress;
+        committed = true;
+      }
+      if (loadOpp && this._domainGen.opp === gen) {
+        this._applyReadErrorChanges(oppRes);
+        this.state.opportunities = oppRes.opportunities;
+        this.state.preferences = oppRes.preferences;
+        this.state.profileSnapshot = oppRes.profileSnapshot;
+        this.state.insights = oppRes.insights;
+        committed = true;
+      }
+      if (loadKy && this._domainGen.kaoyan === gen) {
+        this._applyReadErrorChanges(kyRes);
+        this.state.kaoyanState = kyRes.kaoyanState;
+        committed = true;
+      }
+
+      const ownCourses = loadCourses && this._domainGen.courses === gen;
+      const ownReports = loadReports && this._domainGen.reports === gen;
+      if (ownCourses || ownReports) {
+        const files = this.app.vault.getMarkdownFiles();
+        if (ownCourses) {
+          const courseRes = await this._computeCourses(files);
+          if (this._disposed) return false;
+          if (this._domainGen.courses === gen) {
+            this._applyReadErrorChanges(courseRes);
+            this.state.courses = courseRes.courses;
+            if (courseRes.hasUnindexed && !fromResolved) {
+              this._resolvedDomains.add("courses");
+            } else {
+              this._resolvedDomains.delete("courses");
+            }
+            this._needsResolvedRefresh = this._resolvedDomains.size > 0;
+            committed = true;
+          }
+        }
+        if (ownReports && this._domainGen.reports === gen) {
+          const hasUnindexed = this._loadReportsList(files);
+          if (hasUnindexed && !fromResolved) {
+            this._resolvedDomains.add("reports");
+          } else {
+            this._resolvedDomains.delete("reports");
+          }
+          this._needsResolvedRefresh = this._resolvedDomains.size > 0;
+          committed = true;
+        }
+      }
+
+      if (!committed) return false;
+      if (isFull) {
+        if (!Array.from(targetDomains).every(d => this._domainGen[d] === gen)) {
+          return false;
+        }
+        this.state.today = today;
+        this.state.loaded = true;
+      }
+      this.emit();
+      return true;
+    } finally {
+      this._activeRefreshes = Math.max(0, this._activeRefreshes - 1);
+    }
   }
 
   async _loadKaoyanData(commit = true) {
@@ -628,13 +783,16 @@ export class StudyHubStore {
     return { opportunities, preferences, profileSnapshot, insights, cleared, errors };
   }
 
-  _loadReportsList() {
-    const files = this.app.vault.getMarkdownFiles();
+  _loadReportsList(prefetchedFiles = null) {
+    const files = prefetchedFiles || this.app.vault.getMarkdownFiles();
     const recent = [];
     const archived = [];
+    let hasUnindexed = false;
     for (const f of files) {
       if (/^日报\/\d{4}-\d{2}-\d{2}_每日简报.*\.md$/.test(f.path)) {
-        const fm = this.app.metadataCache.getFileCache(f)?.frontmatter || {};
+        const cache = this.app.metadataCache.getFileCache(f);
+        if (!cache) hasUnindexed = true;
+        const fm = cache?.frontmatter || {};
         recent.push({
           path: f.path,
           name: f.basename,
@@ -650,10 +808,11 @@ export class StudyHubStore {
     archived.sort((a, b) => b.name.localeCompare(a.name));
     this.state.reports = recent;
     this.state.archivedReports = archived;
+    return hasUnindexed;
   }
 
-  async _computeCourses() {
-    const files = this.app.vault.getMarkdownFiles();
+  async _computeCourses(prefetchedFiles = null) {
+    const files = prefetchedFiles || this.app.vault.getMarkdownFiles();
     const courseFiles = files.filter(
       f => /^复习\/[^/]+\/00_课程档案\.md$/.test(f.path) && !f.path.startsWith("复习/归档/")
     );
@@ -663,11 +822,14 @@ export class StudyHubStore {
     const courses = [];
     const cleared = [];
     const errors = [];
+    let hasUnindexed = false;
     for (const f of courseFiles) {
       const folder = f.path.slice(0, f.path.lastIndexOf("/"));
       const folderName = folder.split("/")[1];
       const courseKey = folderName;
-      const fm = this.app.metadataCache.getFileCache(f)?.frontmatter || {};
+      const cache = this.app.metadataCache.getFileCache(f);
+      if (!cache) hasUnindexed = true;
+      const fm = cache?.frontmatter || {};
       const displayName = String(fm.exam_name || fm.course || fm.title || folderName).trim();
       const examDate = normalizeDateStr(fm.exam_date);
       const examTime = fm.exam_time ? String(fm.exam_time) : "";
@@ -731,7 +893,7 @@ export class StudyHubStore {
         (a.examDate || "9999-99-99").localeCompare(b.examDate || "9999-99-99") ||
         a.course.localeCompare(b.course)
     );
-    return { courses, cleared, errors };
+    return { courses, cleared, errors, hasUnindexed };
   }
 
   async _loadCourses() {
@@ -1253,6 +1415,10 @@ export class StudyHubStore {
   dispose() {
     this._disposed = true;
     this._pendingExternalRefresh = false;
+    this._pendingFromResolved = false;
+    this._needsResolvedRefresh = false;
+    this._dirtyDomains.clear();
+    this._resolvedDomains.clear();
     if (this._undoTimer) {
       clearTimeout(this._undoTimer);
       this._undoTimer = null;

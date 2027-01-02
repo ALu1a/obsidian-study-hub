@@ -632,3 +632,233 @@ test("P2: shell keeps the same topbar, navigation, and tab nodes across render a
   assert.equal(kaoyanEntry.btn.classList.contains("is-active"), true);
   shell.destroy();
 });
+
+function createEventTrackingMockApp() {
+  const vaultHandlers = new Map();
+  const metaHandlers = new Map();
+  const files = new Map();
+  const fmCache = new Map();
+
+  const onMap = (map, ev, fn) => {
+    if (!map.has(ev)) map.set(ev, new Set());
+    map.get(ev).add(fn);
+    return { map, ev, fn };
+  };
+  const emitMap = (map, ev, ...args) => {
+    for (const fn of map.get(ev) || []) fn(...args);
+  };
+
+  const makeFile = (p) => ({
+    path: p,
+    name: p.split("/").pop(),
+    basename: p.split("/").pop().replace(/\.md$/i, ""),
+    stat: { mtime: 1 },
+  });
+
+  const app = {
+    workspace: {
+      on: () => ({}),
+      onLayoutReady() {},
+      iterateAllLeaves() {},
+      getLeavesOfType: () => [],
+      revealLeaf: async () => {},
+    },
+    vault: {
+      on: (ev, fn) => onMap(vaultHandlers, ev, fn),
+      adapter: {
+        exists: async (p) => files.has(p),
+        read: async (p) => files.get(p) ?? "",
+        write: async (p, c) => { files.set(p, c); },
+        mkdir: async () => {},
+      },
+      getAbstractFileByPath: (p) => (files.has(p) ? makeFile(p) : null),
+      getMarkdownFiles: () => Array.from(files.keys()).filter(p => p.endsWith(".md")).map(makeFile),
+      cachedRead: async (f) => files.get(f.path) ?? "",
+    },
+    metadataCache: {
+      on: (ev, fn) => onMap(metaHandlers, ev, fn),
+      getFileCache: (f) => fmCache.get(f.path) ?? null,
+    },
+  };
+
+  return {
+    app,
+    files,
+    fmCache,
+    makeFile,
+    emitVault: (ev, ...args) => emitMap(vaultHandlers, ev, ...args),
+    emitMeta: (ev, ...args) => emitMap(metaHandlers, ev, ...args),
+  };
+}
+
+test("PR2: unrelated note edits and metadataCache.resolved trigger 0 refreshes after initial load", async (t) => {
+  const ctx = createEventTrackingMockApp();
+  ctx.files.set("复习/高数/00_课程档案.md", "---\nexam_name: 高等数学\n---\n");
+  ctx.fmCache.set("复习/高数/00_课程档案.md", { frontmatter: { exam_name: "高等数学" } });
+  ctx.files.set("日报/2027-01-01_每日简报.md", "# 日报\n");
+  ctx.fmCache.set("日报/2027-01-01_每日简报.md", { frontmatter: { qualified_items: 2 } });
+
+  const plugin = new StudyHubPlugin(ctx.app, { id: "study-hub", version: "1.2.0" });
+  t.after(() => plugin.onunload());
+  await plugin.onload();
+
+  const scheduled = [];
+  plugin.store.scheduleRefresh = (delay, changedPath, domains, opts) => {
+    scheduled.push({ delay, changedPath: changedPath ?? null, domains: domains ?? null, opts: opts ?? null });
+  };
+
+  // Before first load: resolved triggers a boot refresh
+  ctx.emitMeta("resolved");
+  assert.equal(scheduled.length, 1);
+  scheduled.length = 0;
+
+  // Complete initial load with all watched files indexed
+  await plugin.store.refresh();
+  assert.equal(plugin.store.state.loaded, true);
+  assert.equal(plugin.store._needsResolvedRefresh, false);
+
+  // Burst of unrelated edits + resolved events -> 0 refreshes
+  const unrelated = ctx.makeFile("日常笔记/note_0000.md");
+  for (let i = 0; i < 20; i++) {
+    ctx.emitVault("modify", unrelated);
+    ctx.emitVault("create", unrelated);
+    ctx.emitVault("delete", unrelated);
+    ctx.emitVault("rename", ctx.makeFile("日常笔记/note_0001.md"), unrelated.path);
+    ctx.emitMeta("changed", unrelated);
+    ctx.emitMeta("resolved");
+  }
+  assert.equal(scheduled.length, 0);
+
+  // Archived course archive should also be ignored
+  const archivedCourse = ctx.makeFile("复习/归档/旧课/00_课程档案.md");
+  ctx.emitVault("modify", archivedCourse);
+  ctx.emitVault("create", archivedCourse);
+  ctx.emitMeta("changed", archivedCourse);
+  assert.equal(scheduled.length, 0);
+});
+
+test("PR2: resolved refreshes once when a watched file lacked cache and does not loop forever", async (t) => {
+  const ctx = createEventTrackingMockApp();
+  ctx.files.set("复习/线代/00_课程档案.md", "---\nexam_name: 线性代数\n---\n");
+  // Deliberately omit fmCache entry initially so getFileCache returns null
+
+  const plugin = new StudyHubPlugin(ctx.app, { id: "study-hub", version: "1.2.0" });
+  t.after(() => plugin.onunload());
+  await plugin.onload();
+
+  await plugin.store.refresh();
+  assert.equal(plugin.store.state.loaded, true);
+  assert.equal(plugin.store._needsResolvedRefresh, true);
+
+  const calls = [];
+  const origRefresh = plugin.store.refresh.bind(plugin.store);
+  plugin.store.refresh = async (domains, opts) => {
+    calls.push({ domains: domains ?? null, opts: opts ?? null });
+    return await origRefresh(domains, opts);
+  };
+
+  // First resolved schedules a scoped refresh for courses with fromResolved: true
+  ctx.emitMeta("resolved");
+  await new Promise(r => setTimeout(r, 270));
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].domains, ["courses"]);
+  assert.equal(calls[0].opts?.fromResolved, true);
+  assert.equal(plugin.store._needsResolvedRefresh, false);
+
+  // Subsequent resolved events do zero work even though getFileCache still returns null
+  ctx.emitMeta("resolved");
+  ctx.emitMeta("resolved");
+  await new Promise(r => setTimeout(r, 270));
+  assert.equal(calls.length, 1);
+});
+
+test("PR2: modifying course notes triggers 0 refreshes while create/delete/rename triggers courses refresh", async (t) => {
+  const ctx = createEventTrackingMockApp();
+  const plugin = new StudyHubPlugin(ctx.app, { id: "study-hub", version: "1.2.0" });
+  t.after(() => plugin.onunload());
+  await plugin.onload();
+
+  const scheduled = [];
+  plugin.store.scheduleRefresh = (delay, changedPath) => {
+    scheduled.push({ delay, changedPath: changedPath ?? null });
+  };
+
+  const courseNote = ctx.makeFile("复习/课程_01/notes/课程_01_教材整理.md");
+  ctx.emitVault("modify", courseNote);
+  ctx.emitMeta("changed", courseNote);
+  assert.equal(scheduled.length, 0, "editing course notes must not trigger refresh");
+
+  // Structural events on course notes MUST trigger refresh
+  ctx.emitVault("create", courseNote);
+  ctx.emitVault("delete", courseNote);
+  ctx.emitVault("rename", ctx.makeFile("复习/课程_01/notes/教材整理_v2.md"), courseNote.path);
+  assert.equal(scheduled.length, 4);
+  assert.deepEqual(scheduled.map(s => s.changedPath), [
+    courseNote.path,
+    courseNote.path,
+    "复习/课程_01/notes/教材整理_v2.md",
+    courseNote.path,
+  ]);
+  scheduled.length = 0;
+
+  // Data-watched files still trigger on modify / metadataCache.changed
+  const dataFiles = [
+    "作业/00-作业索引.md",
+    "复习/data/study-progress.json",
+    "考研/data/kaoyan-state.json",
+    "日报/data/opportunities.json",
+    "日报/data/preferences.json",
+    "日报/data/profile-snapshot.json",
+    "日报/data/insights.json",
+    "复习/课程_01/00_课程档案.md",
+    "复习/课程_01/questions/课程_01_刷题总汇.md",
+    "复习/课程_01/questions/课程_01_全真模拟卷.md",
+    "日报/2027-01-01_每日简报.md",
+    "日报/归档/2026-12-31_每日简报.md",
+  ];
+  for (const p of dataFiles) {
+    ctx.emitVault("modify", ctx.makeFile(p));
+  }
+  assert.equal(scheduled.length, dataFiles.length);
+  scheduled.length = 0;
+
+  // Unrelated JSON under 日报/data/ or arbitrary markdown under 复习/ or 考研/
+  ctx.emitVault("modify", ctx.makeFile("日报/data/temp.json"));
+  ctx.emitVault("modify", ctx.makeFile("考研/weekly/w01.md"));
+  ctx.emitVault("create", ctx.makeFile("考研/weekly/w01.md"));
+  assert.equal(scheduled.length, 1);
+  assert.equal(scheduled[0].changedPath, "考研/weekly/w01.md");
+});
+
+test("PR2: StudyHubShell.mount skips competing refresh when store._refreshing is already true", async (t) => {
+  const { plugin } = createLoadedPlugin(t);
+  await plugin.onload();
+
+  let refreshCalls = 0;
+  let releaseRefresh;
+  const gate = new Promise(resolve => { releaseRefresh = resolve; });
+  const origRefresh = plugin.store.refresh.bind(plugin.store);
+  plugin.store.refresh = async (...args) => {
+    refreshCalls++;
+    plugin.store._activeRefreshes++;
+    try {
+      await gate;
+      return true;
+    } finally {
+      plugin.store._activeRefreshes--;
+    }
+  };
+
+  const firstRefresh = plugin.store.refresh();
+  assert.equal(plugin.store._refreshing, true);
+  assert.equal(refreshCalls, 1);
+
+  const { shell } = await mountTestShell(plugin, "command-center");
+  assert.equal(refreshCalls, 1, "mount() must not start a competing refresh while gen 1 is active");
+
+  releaseRefresh();
+  await firstRefresh;
+  assert.equal(plugin.store._refreshing, false);
+  plugin.store.refresh = origRefresh;
+  shell.destroy();
+});
